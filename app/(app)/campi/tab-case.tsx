@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useFirestore, useCollection, useMemoFirebase, useUser } from '@/src/firebase';
-import { collection, addDoc, deleteDoc, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, deleteDoc, deleteField, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { useUserData } from '@/src/hooks/use-user-data';
 import { useToast } from '@/components/ui/use-toast';
 import { Button } from '@/components/ui/button';
@@ -46,7 +46,7 @@ const COSTO_TIPO_LABELS: Record<string, string> = {
   altro: 'altro',
 };
 
-function CosaForm({ initial, onSave, onClose }: { initial?: Partial<Casa>; onSave: (data: Partial<Casa>) => Promise<void>; onClose: () => void }) {
+function CosaForm({ initial, onSave, onClose }: { initial?: Partial<Casa>; onSave: (data: Partial<Casa>) => Promise<boolean>; onClose: () => void }) {
   const [nome, setNome] = useState(initial?.nome ?? '');
   const [webLink, setWebLink] = useState(initial?.webLink ?? '');
   const [costoValore, setCostoValore] = useState(initial?.costoValore ?? 0);
@@ -68,15 +68,17 @@ function CosaForm({ initial, onSave, onClose }: { initial?: Partial<Casa>; onSav
   const handleSave = async () => {
     if (!nome) return;
     setSaving(true);
-    await onSave({
+    const parsedEstate = costoEstate.trim() !== '' ? parseFloat(costoEstate) : undefined;
+    const parsedInverno = costoInverno.trim() !== '' ? parseFloat(costoInverno) : undefined;
+    const ok = await onSave({
       nome, webLink, costoValore, costoTipo, costoAltroDesc,
-      costoEstate: costoEstate ? parseFloat(costoEstate) : undefined,
-      costoInverno: costoInverno ? parseFloat(costoInverno) : undefined,
+      costoEstate: parsedEstate !== undefined && !Number.isNaN(parsedEstate) ? parsedEstate : undefined,
+      costoInverno: parsedInverno !== undefined && !Number.isNaN(parsedInverno) ? parsedInverno : undefined,
       interpretazioneAI, maxPosti, utilizzabileEstate, utilizzabileInverno,
       telefonoContatto, mailContatto, luogo, tempoPercorrenza, note,
     });
     setSaving(false);
-    onClose();
+    if (ok) onClose();
   };
 
   return (
@@ -200,18 +202,38 @@ export default function TabCase() {
     return true;
   });
 
-  const saveCasa = async (data: Partial<Casa>, id?: string) => {
-    if (!firestore || !user) return;
+  const saveCasa = async (data: Partial<Casa>, id?: string): Promise<boolean> => {
+    if (!firestore || !user) {
+      toast({ title: 'Errore', description: 'Sessione non valida o database non disponibile.', variant: 'destructive' });
+      return false;
+    }
     try {
       if (id) {
-        await updateDoc(doc(firestore, 'campi-case', id), { ...data, updatedAt: serverTimestamp() });
+        const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        for (const [key, value] of Object.entries(data)) {
+          updatePayload[key] = value === undefined ? deleteField() : value;
+        }
+        await updateDoc(doc(firestore, 'campi-case', id), updatePayload);
         toast({ title: 'Casa aggiornata' });
       } else {
-        await addDoc(collection(firestore, 'campi-case'), { ...data, createdAt: serverTimestamp(), createdBy: user.uid });
+        const createPayload: Record<string, unknown> = { createdAt: serverTimestamp(), createdBy: user.uid };
+        for (const [key, value] of Object.entries(data)) {
+          if (value !== undefined) {
+            createPayload[key] = value;
+          }
+        }
+        await addDoc(collection(firestore, 'campi-case'), createPayload);
         toast({ title: 'Casa aggiunta' });
       }
-    } catch {
-      toast({ title: 'Errore', variant: 'destructive' });
+      return true;
+    } catch (err) {
+      console.error('Errore salvataggio casa:', err);
+      toast({
+        title: 'Errore nel salvataggio',
+        description: err instanceof Error ? err.message : 'Impossibile salvare la struttura.',
+        variant: 'destructive',
+      });
+      return false;
     }
   };
 
