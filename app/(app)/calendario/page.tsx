@@ -378,10 +378,15 @@ export default function CalendarioPage() {
 
   // Merge app events with Google Calendar events, deduplicating events
   // that were pushed to GCal from the app (same title + start time ±2 min).
+  // GCal events belonging to groups that the user has DESELECTED from sync
+  // are excluded from the display (they are shown as app events via filteredEvents,
+  // or not at all if they are from a truly desynced group).
   const allEvents = useMemo<CalendarEvent[]>(() => {
     const appEvents: CalendarEvent[] = filteredEvents.map(e => ({ ...e, isGoogleCalendar: false as const }));
     if (!googleCalendar.isConnected) return appEvents;
-    const gcalEvents = selectedGroup === 'tutti' ? googleCalendar.events : [];
+
+    // GCal events are only overlaid in the "tutti" (all-groups) view.
+    if (selectedGroup !== 'tutti') return appEvents;
 
     // Helper to build a unique key for matching app events and Google Calendar events.
     // For all-day events: compare by Rome calendar date (YYYY-MM-DD) instead of minutes,
@@ -400,20 +405,37 @@ export default function CalendarioPage() {
       return `${normTitle}|${bucket}`;
     };
 
+    // Keys of ALL app events shown (for deduplication: avoid showing the same event twice)
     const appEventKeys = new Set<string>();
     appEvents.forEach(e => {
       const start = e.startDate instanceof Date ? e.startDate : (e.startDate as any)?.toDate ? (e.startDate as any).toDate() : new Date(e.startDate as any);
       appEventKeys.add(toEventKey(e.title ?? '', start, !!e.allDay));
     });
 
-    const uniqueGcalEvents = gcalEvents.filter(ev => {
+    // Keys of app events belonging to groups NOT in syncGroupIds.
+    // If a GCal event matches one of these, it was pushed when the group was synced
+    // but the user has since deselected it — exclude it from the GCal overlay.
+    const unsyncedAppKeys = new Set<string>();
+    (events ?? []).forEach(e => {
+      const isInSyncedGroup = e.groupIds?.some(gid => googleCalendar.syncGroupIds.includes(gid));
+      if (!isInSyncedGroup) {
+        const start = (e.startDate as any)?.toDate ? (e.startDate as any).toDate() : new Date(e.startDate as any);
+        unsyncedAppKeys.add(toEventKey(e.title ?? '', start, !!e.allDay));
+      }
+    });
+
+    const uniqueGcalEvents = googleCalendar.events.filter(ev => {
       const start = ev.startDate instanceof Date ? ev.startDate : new Date(ev.startDate as any);
       const key = toEventKey(ev.title ?? '', start, !!ev.allDay);
-      return !appEventKeys.has(key);
+      // Skip if the same event is already shown as an app event
+      if (appEventKeys.has(key)) return false;
+      // Skip if this GCal event matches an event from a deselected (unsynced) group
+      if (unsyncedAppKeys.has(key)) return false;
+      return true;
     });
 
     return [...appEvents, ...uniqueGcalEvents];
-  }, [filteredEvents, googleCalendar.isConnected, googleCalendar.events, selectedGroup]);
+  }, [filteredEvents, events, googleCalendar.isConnected, googleCalendar.events, googleCalendar.syncGroupIds, selectedGroup]);
 
   const handleEditEvent = (event: CalendarEvent) => {
     if (event.isGoogleCalendar) {
@@ -727,61 +749,6 @@ export default function CalendarioPage() {
                         {isMigrating ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
                         Rimuovi duplicati GCal
                       </Button>
-
-                      {/* ── Test singolo utente (Damiano) ───────────────── */}
-                      <p className="text-xs text-muted-foreground mt-1 border-t pt-2">⚠️ Temporaneo — test su damianopiantoni07@gmail.com</p>
-                      <div className="flex gap-1">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="border-dashed text-orange-600 hover:text-orange-700 flex-1"
-                          disabled={isMigrating}
-                          onClick={async () => {
-                            setIsMigrating(true);
-                            setMigrateResult(null);
-                            const result = await googleCalendar.migrateUser('damianopiantoni07@gmail.com', true);
-                            setIsMigrating(false);
-                            if (result && (result as Record<string, unknown>).summary) {
-                              const pushed = (result as Record<string, unknown>).pushed as number ?? 0;
-                              const skipped = (result as Record<string, unknown>).skipped as number ?? 0;
-                              const gcalErrs = (result as Record<string, unknown>).gcalErrors as string[] ?? [];
-                              const syncGroupIds = ((result as Record<string, unknown>).migrated as Array<Record<string, unknown>>)?.[0]?.syncGroupIds as string[] ?? [];
-                              let msg = `🧪 Migra Damiano: pushati=${pushed}, già in GCal=${skipped}`;
-                              if (gcalErrs.length > 0) msg += `, errori=${gcalErrs.length}: ${gcalErrs[0]}`;
-                              if (syncGroupIds.length > 0) msg += ` (gruppi: ${syncGroupIds.length})`;
-                              setMigrateResult(msg);
-                            } else if (result && (result as Record<string, unknown>).note) {
-                              setMigrateResult(`ℹ️ ${(result as Record<string, unknown>).note}`);
-                            } else if (result && (result as Record<string, unknown>).error) {
-                              setMigrateResult(`❌ ${(result as Record<string, unknown>).error}`);
-                            }
-                          }}
-                        >
-                          {isMigrating ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
-                          🧪 Migra
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="border-dashed text-orange-600 hover:text-orange-700 flex-1"
-                          disabled={isMigrating}
-                          onClick={async () => {
-                            setIsMigrating(true);
-                            setMigrateResult(null);
-                            const result = await googleCalendar.removeDuplicates('damianopiantoni07@gmail.com');
-                            setIsMigrating(false);
-                            if (result && (result as Record<string, unknown>).summary) {
-                              const s = (result as Record<string, unknown>).summary as Record<string, number>;
-                              setMigrateResult(`🧪 Dedup Damiano: rimossi=${s.totalRemoved} su ${s.totalChecked}${s.errors > 0 ? `, errori=${s.errors}` : ''}`);
-                            } else if (result && (result as Record<string, unknown>).error) {
-                              setMigrateResult(`❌ ${(result as Record<string, unknown>).error}`);
-                            }
-                          }}
-                        >
-                          {isMigrating ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
-                          🧪 Dedup
-                        </Button>
-                      </div>
 
                       {migrateResult && (
                         <p className="text-xs text-muted-foreground">{migrateResult}</p>
