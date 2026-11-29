@@ -109,18 +109,33 @@ export function useNotifications() {
   };
 
   const deleteAllNotifiche = async () => {
-    if (!firestore || !user || !notifiche.length) return;
-    const batch = writeBatch(firestore);
-    notifiche.forEach(n => {
-      if (n.userId === user.uid) {
-        // Personal notifications: delete
-        batch.delete(doc(firestore, 'notifiche', n.id));
-      } else if (!n.letta) {
-        // Broadcast notifications: just mark as read (shared doc, can't delete)
-        batch.update(doc(firestore, 'notifiche', n.id), { letta: true });
+    if (!firestore || !user) return;
+
+    // 1. Elimina lato server TUTTE le notifiche personali dell'utente (anche quelle oltre il limit(20))
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/notifications/clear', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      if (!res.ok) {
+        console.error('[deleteAllNotifiche] Server clear failed:', await res.text());
       }
-    });
-    await batch.commit();
+    } catch (err) {
+      console.error('[deleteAllNotifiche] Request failed:', err);
+    }
+
+    // 2. Eventuali notifiche broadcast condivise non lette vengono marcate come lette
+    const unreadBroadcasts = notifiche.filter(n => n.userId !== user.uid && !n.letta);
+    if (unreadBroadcasts.length > 0) {
+      const batch = writeBatch(firestore);
+      unreadBroadcasts.forEach(n => {
+        batch.update(doc(firestore, 'notifiche', n.id), { letta: true });
+      });
+      await batch.commit();
+    }
   };
 
   return { notifiche, unreadCount, isLoading, markAsRead, markAllAsRead, deleteNotifica, deleteAllNotifiche };

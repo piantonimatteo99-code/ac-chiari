@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { adminDb, adminMessaging, initAdminApp } from '@/lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getWebpush } from '@/lib/webpush';
+import { NOTIFICA_TYPE_DEFINITIONS } from '@/lib/notification-types';
 import * as admin from 'firebase-admin';
 
 /**
@@ -163,6 +164,28 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // ── 2.5 Filter by per-user notificationPreferences (if eventType provided) ──
+    if (eventType && targetUserIds.length > 0) {
+      const def = NOTIFICA_TYPE_DEFINITIONS.find(d => d.id === eventType);
+      const defaultEnabled = def?.defaultEnabled ?? true;
+
+      const prefChecks = await Promise.all(
+        targetUserIds.map(async (uid) => {
+          try {
+            const prefDoc = await adminDb
+              .collection('users').doc(uid)
+              .collection('notificationPreferences').doc(eventType)
+              .get();
+            const enabled = prefDoc.exists ? (prefDoc.data()?.enabled ?? defaultEnabled) : defaultEnabled;
+            return enabled ? uid : null;
+          } catch {
+            return defaultEnabled ? uid : null;
+          }
+        })
+      );
+      targetUserIds = prefChecks.filter((uid): uid is string => uid !== null);
+    }
+
     if (targetUserIds.length === 0) {
        return NextResponse.json({ success: true, message: 'No eligible recipients found' });
     }
@@ -181,6 +204,7 @@ export async function POST(req: NextRequest) {
         href: href ?? null,
         letta: false,
         createdAt: FieldValue.serverTimestamp(),
+        ...(eventType ? { eventType } : {}),
       });
       ops++;
       if (ops === 400) { // Limit chunk to safe < 500
