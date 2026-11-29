@@ -408,7 +408,7 @@ export default function PagamentiContantiPage() {
                     eventType: 'pagamento_ricevuto',
                     title: `Nuovo Incasso in Contanti (${userData.displayName})`,
                     body: `Registrato pagamento in contanti per ${raccolta.nome} (Membro: ${memberName}, Fase: ${phaseLabel}, Importo: €${importo.toFixed(2)})`,
-                    href: '/contabilita/contanti-depositi',
+                    href: '/contabilita/pagamenti-contanti',
                     userId: '__admin_broadcast__'
                 });
             }
@@ -681,7 +681,7 @@ export default function PagamentiContantiPage() {
                                                                 eventType: 'pagamento_ricevuto',
                                                                 title: `Nuovo Incasso Tesseramento (${userData.displayName})`,
                                                                 body: `Registrato pagamento tesseramento per ${raccolta.nome} (Membro: ${memberName}, Importo: €${fee.toFixed(2)})`,
-                                                                href: '/contabilita/contanti-depositi',
+                                                                href: '/contabilita/pagamenti-contanti',
                                                                 userId: '__admin_broadcast__'
                                                             });
                                                         }
