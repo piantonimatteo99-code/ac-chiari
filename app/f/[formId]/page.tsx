@@ -1,13 +1,13 @@
 'use client';
 
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import { useEffect, useState, useMemo } from 'react';
-import { doc, getDoc, addDoc, collection, serverTimestamp, updateDoc, arrayUnion, getDocs, query, where } from 'firebase/firestore';
-import { signInWithEmailAndPassword, onAuthStateChanged, type User } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { signInWithEmailAndPassword } from 'firebase/auth';
 import { useFirestore } from '@/src/firebase';
 import { getAuth } from 'firebase/auth';
 import { getApp } from 'firebase/app';
-import type { FormSchema, FormResponse, AnswerValue, FormCollectionRow } from '@/src/types/form-types';
+import type { FormSchema, AnswerValue } from '@/src/types/form-types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -316,7 +316,9 @@ function IdentificationStep({
   responseId,
   collectionRowId,
   raccoltaId,
-  initialExtName = '',
+  identSecret,
+  initialExtFirstName = '',
+  initialExtLastName = '',
   initialExtEmail = '',
   initialExtPhone = '',
   onComplete,
@@ -327,18 +329,20 @@ function IdentificationStep({
   responseId: string;
   collectionRowId: string | null;
   raccoltaId: string | null;
-  initialExtName?: string;
+  identSecret: string;
+  initialExtFirstName?: string;
+  initialExtLastName?: string;
   initialExtEmail?: string;
   initialExtPhone?: string;
   onComplete: () => void;
 }) {
-  const firestore = useFirestore();
   const [step, setStep] = useState<IdentStep>(
     form.allowPortalLogin === false ? 'anonymous' : 'choice'
   );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [extName, setExtName] = useState(initialExtName);
+  const [extFirstName, setExtFirstName] = useState(initialExtFirstName);
+  const [extLastName, setExtLastName] = useState(initialExtLastName);
   const [extEmail, setExtEmail] = useState(initialExtEmail);
   const [extPhone, setExtPhone] = useState(initialExtPhone);
   const [isLoading, setIsLoading] = useState(false);
@@ -399,66 +403,41 @@ function IdentificationStep({
       .filter(Boolean) as { label: string; value: string }[];
   }, [form, answers]);
 
-  const saveCollectionRow = async (
-    userId?: string,
-    displayName?: string,
-    email?: string,
-    phone?: string,
-  ) => {
-    if (!firestore) return;
-    const isIdentified = !!(displayName && (email || phone || userId));
-    const identData: Record<string, any> = {
-      userId: userId ?? null,
-      displayName: displayName ?? 'Sconosciuto',
-      email: email ?? null,
-      phone: phone ?? null,
-      isAnonymous: !isIdentified,
-      summaryText: summaryLines.map(l => `${l.label}: ${l.value}`).join('\n') || null,
-    };
-    // Aggiorna la riga già creata al momento dell'invio
-    if (form.generateCollection && collectionRowId) {
-      try {
-        await updateDoc(doc(firestore, 'form_collection_rows', collectionRowId), identData);
-      } catch (e) {
-        console.warn('[Form] Impossibile aggiornare form_collection_rows:', e);
-      }
-    }
-    // Aggiorna anche la risposta (best-effort)
-    try {
-      await updateDoc(doc(firestore, 'form_responses', responseId), identData);
-    } catch (e) {
-      console.warn('[Form] Impossibile aggiornare form_responses:', e);
-    }
-  };
-
   const handleLogin = async () => {
-    if (!auth || !email || !password || !firestore) return;
+    if (!auth || !email || !password) return;
     setIsLoading(true);
     setError('');
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
-      const u = cred.user;
+      const idToken = await cred.user.getIdToken();
 
-      // ── Aggiorna la raccolta già creata al submit con i dati dell'utente ──
-      if (form.generateCollection && raccoltaId) {
-        try {
-          const userSnap = await getDoc(doc(firestore, 'users', u.uid));
-          const userGroupId = userSnap.exists() ? (userSnap.data().groupId as string | undefined) : undefined;
+      const res = await fetch('/api/forms/identify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'login',
+          formId: form.id,
+          responseId,
+          collectionRowId,
+          raccoltaId,
+          identSecret,
+          idToken,
+        }),
+      });
 
-          const raccoltaUpdate: Record<string, any> = { confermatiIds: arrayUnion(u.uid) };
-          if (userGroupId) raccoltaUpdate.gruppiId = arrayUnion(userGroupId);
-          if (total > 0) raccoltaUpdate[`formCustomAmounts.${u.uid}`] = total;
-          await updateDoc(doc(firestore, 'raccolte', raccoltaId), raccoltaUpdate);
-        } catch (e) {
-          console.warn('[Form login] Errore aggiornamento raccolta:', e);
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Errore nel salvataggio.');
       }
 
-      await saveCollectionRow(u.uid, u.displayName ?? u.email ?? undefined, u.email ?? undefined);
       setStep('done');
       setTimeout(onComplete, 1800);
     } catch (e: any) {
-      setError('Credenziali non valide. Riprova.');
+      if (e?.code?.startsWith?.('auth/')) {
+        setError('Credenziali non valide. Riprova.');
+      } else {
+        setError(e?.message || 'Errore nel salvataggio. Riprova.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -466,8 +445,10 @@ function IdentificationStep({
 
   // Utente esterno identificato (non registrato sul portale)
   const handleExternal = async () => {
-    if (!extName.trim()) {
-      setError('Inserisci il tuo nome e cognome.');
+    const first = extFirstName.trim();
+    const last = extLastName.trim();
+    if (!first || !last) {
+      setError('Inserisci sia il nome che il cognome.');
       return;
     }
     if (!extEmail.trim() && !extPhone.trim()) {
@@ -477,31 +458,32 @@ function IdentificationStep({
     setIsLoading(true);
     setError('');
     try {
-      await saveCollectionRow(undefined, extName.trim(), extEmail.trim() || undefined, extPhone.trim() || undefined);
+      const fullName = `${first} ${last}`;
+      const res = await fetch('/api/forms/identify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'external',
+          formId: form.id,
+          responseId,
+          collectionRowId,
+          raccoltaId,
+          identSecret,
+          displayName: fullName,
+          email: extEmail.trim() || undefined,
+          phone: extPhone.trim() || undefined,
+        }),
+      });
 
-      // ── Per esterni con totale: aggiorna la raccolta del form già creata ──
-      if (firestore && total > 0 && raccoltaId) {
-        try {
-          // Segna come "esterno" nella raccolta: aggiungiamo un entry in externalSubmissions
-          await updateDoc(doc(firestore, 'raccolte', raccoltaId), {
-            ['externalSubmissions.' + responseId]: {
-              displayName: extName.trim(),
-              email: extEmail.trim() || null,
-              phone: extPhone.trim() || null,
-              total,
-              responseId,
-              submittedAt: serverTimestamp(),
-            },
-          });
-        } catch (e) {
-          console.warn('[Form external] Impossibile aggiornare raccolta:', e);
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Errore nel salvataggio. Riprova.');
       }
 
       setStep('done');
       setTimeout(onComplete, 1800);
-    } catch (e) {
-      setError('Errore nel salvataggio. Riprova.');
+    } catch (e: any) {
+      setError(e?.message || 'Errore nel salvataggio. Riprova.');
     } finally {
       setIsLoading(false);
     }
@@ -616,30 +598,44 @@ function IdentificationStep({
         </div>
       )}
 
-      {/* Utente esterno: si identifica con nome + recapito */}
+      {/* Utente esterno: si identifica con nome + cognome + recapito */}
       {step === 'anonymous' && (
         <div className="space-y-3">
-          <button
-            className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
-            onClick={() => { setStep('choice'); setError(''); }}
-          >
-            ← Torna indietro
-          </button>
+          {form.allowPortalLogin !== false && (
+            <button
+              className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
+              onClick={() => { setStep('choice'); setError(''); }}
+            >
+              ← Torna indietro
+            </button>
+          )}
           <div className="rounded-lg bg-blue-50 border border-blue-200 p-3">
             <p className="text-xs text-blue-700">
               Lascia i tuoi dati di contatto in modo che il creatore del modulo possa identificarti.
               È richiesto almeno un recapito (email o telefono).
             </p>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs">Nome e cognome *</Label>
-            <Input
-              id="ext-name"
-              value={extName}
-              onChange={e => setExtName(e.target.value)}
-              placeholder="Mario Rossi"
-              className="h-9"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Nome *</Label>
+              <Input
+                id="ext-first-name"
+                value={extFirstName}
+                onChange={e => setExtFirstName(e.target.value)}
+                placeholder="Mario"
+                className="h-9"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">Cognome *</Label>
+              <Input
+                id="ext-last-name"
+                value={extLastName}
+                onChange={e => setExtLastName(e.target.value)}
+                placeholder="Rossi"
+                className="h-9"
+              />
+            </div>
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs">Email</Label>
@@ -710,7 +706,13 @@ export default function PublicFormPage() {
   const [savedResponseId, setSavedResponseId] = useState<string | null>(null);
   const [savedCollectionRowId, setSavedCollectionRowId] = useState<string | null>(null);
   const [savedRaccoltaId, setSavedRaccoltaId] = useState<string | null>(null);
-  const [extractedIdent, setExtractedIdent] = useState<{ name: string; email: string; phone: string }>({ name: '', email: '', phone: '' });
+  const [savedIdentSecret, setSavedIdentSecret] = useState<string>('');
+  const [extractedIdent, setExtractedIdent] = useState<{
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+  }>({ firstName: '', lastName: '', email: '', phone: '' });
 
   // Carica schema form
   useEffect(() => {
@@ -745,7 +747,7 @@ export default function PublicFormPage() {
   const total = useMemo(() => form ? computeTotal(form, answers) : 0, [form, answers]);
 
   const handleSubmit = async () => {
-    if (!firestore || !form) return;
+    if (!form) return;
     setSubmitError('');
 
     // Validazione campi obbligatori
@@ -759,192 +761,41 @@ export default function PublicFormPage() {
       }
     }
 
-    // Estrazione automatica nome, cognome, email, telefono inseriti prima dell'invio
-    let extractedNome = '';
-    let extractedCognome = '';
-    let extractedEmail = '';
-    let extractedPhone = '';
-
-    for (const q of form.questions) {
-      const val = answers[q.id];
-      if (!val || typeof val !== 'string') continue;
-      const trimmed = val.trim();
-      if (!trimmed) continue;
-      const lbl = (q.label || '').toLowerCase().trim();
-
-      if (
-        lbl === 'nome e cognome' ||
-        lbl === 'cognome e nome' ||
-        lbl.includes('nome e cognome') ||
-        lbl.includes('nominativo')
-      ) {
-        if (!extractedNome) extractedNome = trimmed;
-      } else if (lbl === 'nome' || lbl.startsWith('nome ') || lbl.endsWith(' nome') || lbl === 'il tuo nome') {
-        if (!extractedNome) extractedNome = trimmed;
-      } else if (lbl === 'cognome' || lbl.startsWith('cognome ') || lbl.endsWith(' cognome') || lbl === 'il tuo cognome') {
-        if (!extractedCognome) extractedCognome = trimmed;
-      } else if (q.type === 'email' || lbl.includes('email') || lbl.includes('e-mail')) {
-        if (!extractedEmail) extractedEmail = trimmed;
-      } else if (q.type === 'phone' || lbl.includes('telefono') || lbl.includes('cellulare') || lbl.includes('tel')) {
-        if (!extractedPhone) extractedPhone = trimmed;
-      }
-    }
-
-    const preSubmitDisplayName = (extractedNome && extractedCognome)
-      ? (extractedNome + ' ' + extractedCognome)
-      : (extractedNome || extractedCognome || null);
-
-    setExtractedIdent({
-      name: preSubmitDisplayName || '',
-      email: extractedEmail || '',
-      phone: extractedPhone || '',
-    });
-
     setIsSubmitting(true);
     try {
-      // Firestore non accetta undefined — usiamo null per i campi opzionali
-      const payload = {
-        formId: form.id,
-        projectId: form.projectId,
-        userId: null,
-        displayName: preSubmitDisplayName || null,
-        email: extractedEmail || null,
-        phone: extractedPhone || null,
-        isAnonymous: !preSubmitDisplayName,
-        answers,
-        total: total > 0 ? total : null,
-        summaryText: null,
-        submittedAt: serverTimestamp(),
-      };
-      const ref = await addDoc(collection(firestore, 'form_responses'), payload);
-      setSavedResponseId(ref.id);
-
-      if (form.generateCollection) {
-        // Calcola summaryLines per la riga raccolta
-        const summaryLines = form.questions
-          .map(q => {
-            const ans = answers[q.id];
-            if (ans == null) return null;
-            if (q.type === 'quantity_picker' && q.options) {
-              const quantities = ans as Record<string, number>;
-              const lines = q.options.filter(o => quantities[o.id] > 0).map(o => `${o.label} × ${quantities[o.id]}`);
-              return lines.length > 0 ? { label: q.label, value: lines.join(', ') } : null;
-            }
-            if (q.type === 'price_item' && q.options) {
-              if (q.allowQuantity) {
-                const quantities = ans as Record<string, number>;
-                const lines = q.options
-                  .filter(o => quantities[o.id] > 0)
-                  .map(o => {
-                    const sub = (o.price ?? 0) * quantities[o.id];
-                    return `${o.label} × ${quantities[o.id]}${sub > 0 ? ` (€ ${sub.toFixed(2)})` : ''}`;
-                  });
-                return lines.length > 0 ? { label: q.label, value: lines.join(', ') } : null;
-              } else {
-                const ids = Array.isArray(ans) ? ans : [ans as string];
-                const val = ids.map(id => q.options?.find(o => o.id === id)?.label ?? id).join(', ');
-                return val ? { label: q.label, value: val } : null;
-              }
-            }
-            if (['single_choice','select','multiple_choice'].includes(q.type)) {
-              const ids = Array.isArray(ans) ? ans : [ans as string];
-              const val = ids.map(id => q.options?.find(o => o.id === id)?.label ?? id).join(', ');
-              return val ? { label: q.label, value: val } : null;
-            }
-            return ans !== '' && ans !== 0 ? { label: q.label, value: String(ans) } : null;
-          })
-          .filter(Boolean) as { label: string; value: string }[];
-
-        // ── Crea o recupera la raccolta Firestore al momento del submit ──
-        // Così esiste indipendentemente dall'identificazione dell'utente
-        let raccoltaId: string | null = null;
-        if (form.generateCollection) {
-          try {
-            const existingSnap = await getDocs(
-              query(collection(firestore, 'raccolte'), where('fromFormId', '==', form.id))
-            );
-            if (existingSnap.empty) {
-              const raccoltaRef = await addDoc(collection(firestore, 'raccolte'), {
-                nome: form.collectionTitle || form.title,
-                tipo: 'standard',
-                gruppiId: [],
-                accettaBonifico: form.accettaBonifico ?? true,
-                accettaContanti: form.accettaContanti ?? false,
-                iban: form.iban ?? null,
-                beneficiario: form.beneficiario ?? null,
-                faseConferma: { attiva: false, importo: '0', dataFine: null, conclusa: false },
-                faseCaparra: { attiva: false, importo: '0', dataFine: null, conclusa: false },
-                faseSaldo: { attiva: true, importo: '0', dataFine: null, conclusa: false, tariffaFratelliAttiva: false, importoTariffaFratelli: '' },
-                archived: false,
-                confermatiIds: [],
-                caparraPaidIds: [],
-                saldoPaidIds: [],
-                tesseratiIds: [],
-                formCustomAmounts: {},
-                createdAt: serverTimestamp(),
-                fromFormId: form.id,
-                projectId: form.projectId,
-              });
-              raccoltaId = raccoltaRef.id;
-
-              // Collega la raccolta al progetto se non ancora associata
-              if (form.projectId) {
-                try {
-                  const projDoc = await getDoc(doc(firestore, 'progetti', form.projectId));
-                  if (projDoc.exists() && !projDoc.data().raccoltaId) {
-                    await updateDoc(doc(firestore, 'progetti', form.projectId), { raccoltaId: raccoltaRef.id });
-                  }
-                } catch (pe) {
-                  console.warn('Errore collegamento raccolta al progetto:', pe);
-                }
-              }
-            } else {
-              raccoltaId = existingSnap.docs[0].id;
-            }
-            setSavedRaccoltaId(raccoltaId);
-          } catch (e) {
-            console.warn('[Form submit] Errore creazione raccolta:', e);
-          }
-        }
-
-        const rowRef = await addDoc(collection(firestore, 'form_collection_rows'), {
+      const res = await fetch('/api/forms/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           formId: form.id,
-          responseId: ref.id,
-          raccoltaId: raccoltaId ?? null,
-          userId: null,
-          displayName: preSubmitDisplayName || 'In attesa di identificazione',
-          email: extractedEmail || null,
-          phone: extractedPhone || null,
-          summaryLines,
-          total: total > 0 ? total : null,
-          isAnonymous: !preSubmitDisplayName,
-          createdAt: serverTimestamp(),
-        });
+          answers,
+        }),
+      });
 
-        // Se abbiamo già identificato l'utente dal modulo, aggiorniamo subito la raccolta
-        if (raccoltaId && preSubmitDisplayName) {
-          try {
-            await updateDoc(doc(firestore, 'raccolte', raccoltaId), {
-              ['externalSubmissions.' + ref.id]: {
-                displayName: preSubmitDisplayName,
-                email: extractedEmail || null,
-                phone: extractedPhone || null,
-                total: total > 0 ? total : 0,
-                responseId: ref.id,
-                submittedAt: serverTimestamp(),
-              },
-            });
-          } catch (e) {
-            console.warn('[Form external initial] Errore aggiornamento raccolta:', e);
-          }
-        }
-        setSavedCollectionRowId(rowRef.id);
-        setPhase('identification');
-      } else {
-        setPhase('success');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSubmitError(data.error || "Errore nell'invio. Riprova.");
+        return;
       }
-    } catch (e) {
-      setSubmitError('Errore nell\'invio. Riprova.');
+
+      setSavedResponseId(data.responseId);
+      setSavedCollectionRowId(data.collectionRowId ?? null);
+      setSavedRaccoltaId(data.raccoltaId ?? null);
+      setSavedIdentSecret(data.identSecret ?? '');
+      setExtractedIdent({
+        firstName: data.extractedIdent?.firstName ?? '',
+        lastName: data.extractedIdent?.lastName ?? '',
+        email: data.extractedIdent?.email ?? '',
+        phone: data.extractedIdent?.phone ?? '',
+      });
+
+      if (data.skipIdentification) {
+        setPhase('success');
+      } else {
+        setPhase('identification');
+      }
+    } catch {
+      setSubmitError("Errore nell'invio. Riprova.");
     } finally {
       setIsSubmitting(false);
     }
@@ -1026,7 +877,9 @@ export default function PublicFormPage() {
                 responseId={savedResponseId}
                 collectionRowId={savedCollectionRowId}
                 raccoltaId={savedRaccoltaId}
-                initialExtName={extractedIdent.name}
+                identSecret={savedIdentSecret}
+                initialExtFirstName={extractedIdent.firstName}
+                initialExtLastName={extractedIdent.lastName}
                 initialExtEmail={extractedIdent.email}
                 initialExtPhone={extractedIdent.phone}
                 onComplete={() => setPhase('success')}

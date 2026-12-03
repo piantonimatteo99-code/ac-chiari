@@ -48,6 +48,7 @@ export function FormBuilder({ projectId, existingForm, onSaved }: Props) {
   const [isPublic, setIsPublic] = useState(existingForm?.isPublic ?? true);
   const [allowAnonymous, setAllowAnonymous] = useState(existingForm?.allowAnonymous ?? true);
   const [allowPortalLogin, setAllowPortalLogin] = useState(existingForm?.allowPortalLogin ?? true);
+  const [completelyAnonymous, setCompletelyAnonymous] = useState(existingForm?.completelyAnonymous ?? false);
   const [generateCollection, setGenerateCollection] = useState(existingForm?.generateCollection ?? false);
   const [collectionTitle, setCollectionTitle] = useState(existingForm?.collectionTitle ?? '');
   // Pagamento
@@ -147,6 +148,7 @@ export function FormBuilder({ projectId, existingForm, onSaved }: Props) {
         isPublic,
         allowAnonymous,
         allowPortalLogin,
+        completelyAnonymous,
         generateCollection,
         collectionTitle: generateCollection ? (collectionTitle.trim() || title.trim()) : null,
         accettaBonifico,
@@ -372,7 +374,22 @@ export function FormBuilder({ projectId, existingForm, onSaved }: Props) {
                 <Switch
                   id="form-portal-login"
                   checked={allowPortalLogin}
+                  disabled={completelyAnonymous}
                   onCheckedChange={setAllowPortalLogin}
+                />
+              </div>
+              <Separator />
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label className="text-sm font-medium">Compilazione completamente anonima</Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Salta il secondo passaggio di identificazione (nome, cognome, email, telefono) dopo l&apos;invio del modulo.
+                  </p>
+                </div>
+                <Switch
+                  id="form-completely-anon"
+                  checked={completelyAnonymous}
+                  onCheckedChange={setCompletelyAnonymous}
                 />
               </div>
             </CardContent>

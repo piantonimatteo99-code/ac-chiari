@@ -717,7 +717,7 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
                                     </div>
                                     {member.isFromForm && (member.email || member.phone) && (
                                         <span className="text-[11px] text-muted-foreground">
-                                            {member.email || member.phone}
+                                            {[member.email, member.phone].filter(Boolean).join(' · ')}
                                         </span>
                                     )}
                                 </div>

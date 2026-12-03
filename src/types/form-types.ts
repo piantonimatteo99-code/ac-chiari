@@ -51,6 +51,7 @@ export interface FormSchema {
   closeAt?: any;            // Firestore Timestamp o null
   // Opzioni di accesso post-invio
   allowPortalLogin?: boolean; // se false, nasconde l'opzione di login al portale dopo l'invio (default true)
+  completelyAnonymous?: boolean; // se true, salta il secondo step di identificazione dopo l'invio (default false)
   status: 'draft' | 'active' | 'closed';
   createdAt: any;
   updatedAt: any;
