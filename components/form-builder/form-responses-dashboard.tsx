@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import {
-  collection, query, where, onSnapshot, deleteDoc, doc, orderBy,
+  collection, query, where, onSnapshot, deleteDoc, doc, orderBy, getDocs, updateDoc, deleteField,
 } from 'firebase/firestore';
 import { useFirestore } from '@/src/firebase';
 import type { FormResponse, FormSchema, FormCollectionRow } from '@/src/types/form-types';
@@ -393,6 +393,27 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
     if (!firestore || !canEdit) return;
     if (!confirm('Eliminare questa risposta?')) return;
     await deleteDoc(doc(firestore, 'form_responses', responseId));
+
+    // Rimuovi eventuali righe collegate in form_collection_rows e in raccolte
+    try {
+      const rowsSnap = await getDocs(
+        query(collection(firestore, 'form_collection_rows'), where('responseId', '==', responseId))
+      );
+      await Promise.all(rowsSnap.docs.map(d => deleteDoc(d.ref)));
+
+      if (form.generateCollection) {
+        const racSnap = await getDocs(
+          query(collection(firestore, 'raccolte'), where('fromFormId', '==', form.id))
+        );
+        await Promise.all(
+          racSnap.docs.map(d =>
+            updateDoc(d.ref, { [`externalSubmissions.${responseId}`]: deleteField() })
+          )
+        );
+      }
+    } catch (e) {
+      console.warn('[Form] Errore pulizia righe raccolta dopo eliminazione:', e);
+    }
   };
 
   // Tab di default
