@@ -5,7 +5,7 @@ import {
   collection, query, where, onSnapshot, deleteDoc, doc, orderBy, getDocs, updateDoc, deleteField,
 } from 'firebase/firestore';
 import { useFirestore } from '@/src/firebase';
-import type { FormResponse, FormSchema, FormCollectionRow } from '@/src/types/form-types';
+import type { FormResponse, FormSchema, FormCollectionRow, FormQuestion, QuestionOption } from '@/src/types/form-types';
 import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from '@/components/ui/card';
@@ -36,8 +36,235 @@ function formatDate(ts: any) {
   return format(d, 'dd MMM yyyy HH:mm', { locale: it });
 }
 
-function getAnswerLabel(form: FormSchema, questionId: string, value: any): string {
-  const q = form.questions.find(q => q.id === questionId);
+type ExtendedOption = QuestionOption & { isRemoved?: boolean };
+type ExtendedQuestion = Omit<FormQuestion, 'options'> & {
+  options?: ExtendedOption[];
+  isRemovedQuestion?: boolean;
+};
+
+function parseSummaryLinesFromText(summaryText?: string | null): { label: string; value: string }[] {
+  if (!summaryText) return [];
+  return summaryText
+    .split('\n')
+    .map(line => {
+      const idx = line.indexOf(':');
+      if (idx <= 0) return null;
+      return {
+        label: line.slice(0, idx).trim(),
+        value: line.slice(idx + 1).trim(),
+      };
+    })
+    .filter(Boolean) as { label: string; value: string }[];
+}
+
+function buildEffectiveQuestions(
+  form: FormSchema,
+  responses: FormResponse[],
+  collectionRows: FormCollectionRow[]
+): ExtendedQuestion[] {
+  const summaryByResponseId = new Map<string, { label: string; value: string }[]>();
+  for (const row of collectionRows) {
+    if (row.responseId && Array.isArray(row.summaryLines) && row.summaryLines.length > 0) {
+      summaryByResponseId.set(row.responseId, row.summaryLines);
+    }
+  }
+  for (const r of responses) {
+    if (!summaryByResponseId.has(r.id) && r.summaryText) {
+      const parsed = parseSummaryLinesFromText(r.summaryText);
+      if (parsed.length > 0) summaryByResponseId.set(r.id, parsed);
+    }
+  }
+
+  const enrichQuestion = (q: FormQuestion, isRemovedQuestion = false): ExtendedQuestion => {
+    const baseOptions: ExtendedOption[] = (q.options ?? []).map(o => ({ ...o, isRemoved: false }));
+    const knownIds = new Set(baseOptions.map(o => o.id));
+    const knownLabels = new Set(baseOptions.map(o => o.label));
+    const archivedById = new Map((q.archivedOptions ?? []).map(o => [o.id, o]));
+    const removedMap = new Map<string, ExtendedOption>();
+
+    const isQtyMapType = q.type === 'quantity_picker' || (q.type === 'price_item' && q.allowQuantity);
+    const isChoiceType =
+      isQtyMapType ||
+      q.type === 'single_choice' ||
+      q.type === 'multiple_choice' ||
+      q.type === 'select' ||
+      q.type === 'price_item';
+
+    if (isChoiceType) {
+      // 1° pass: recupera da archivedOptions o dal riepilogo testuale
+      for (const r of responses) {
+        const ans = r.answers?.[q.id];
+        if (!ans) continue;
+
+        let missingIds: string[] = [];
+        if (isQtyMapType && typeof ans === 'object' && !Array.isArray(ans)) {
+          const quantities = ans as Record<string, number>;
+          missingIds = Object.entries(quantities)
+            .filter(([id, qty]) => (qty ?? 0) > 0 && !knownIds.has(id))
+            .map(([id]) => id);
+        } else {
+          const ids = Array.isArray(ans) ? ans : [ans as string];
+          missingIds = ids.filter(id => typeof id === 'string' && id && !knownIds.has(id));
+        }
+
+        if (missingIds.length === 0) continue;
+
+        for (const id of missingIds) {
+          if (removedMap.has(id)) continue;
+          const arch = archivedById.get(id);
+          if (arch) {
+            removedMap.set(id, { ...arch, isRemoved: true });
+          }
+        }
+
+        const stillMissing = missingIds.filter(id => !removedMap.has(id));
+        if (stillMissing.length === 0) continue;
+
+        const lines = summaryByResponseId.get(r.id) ?? [];
+        const line = lines.find(l => l.label === q.label);
+        if (!line?.value) continue;
+
+        if (isQtyMapType && typeof ans === 'object' && !Array.isArray(ans)) {
+          const quantities = ans as Record<string, number>;
+          const segments = line.value
+            .split(/,\s*(?=[^,]+?\s*×\s*\d+)/)
+            .map(seg => {
+              const m = seg.trim().match(/^(.+?)\s*×\s*(\d+)(?:\s*\(€\s*([\d.]+)\))?$/);
+              if (!m) return null;
+              const label = m[1].trim();
+              const qty = Number(m[2]);
+              const subtotal = m[3] != null ? Number(m[3]) : undefined;
+              return { label, qty, unitPrice: subtotal != null && qty > 0 ? subtotal / qty : undefined };
+            })
+            .filter(Boolean) as { label: string; qty: number; unitPrice?: number }[];
+
+          const unmatchedSegs = segments.filter(s => !knownLabels.has(s.label));
+          const usedSegIdx = new Set<number>();
+
+          for (const optId of stillMissing) {
+            const targetQty = quantities[optId] ?? 0;
+            const matchIdx = unmatchedSegs.findIndex(
+              (s, idx) => !usedSegIdx.has(idx) && s.qty === targetQty
+            );
+            if (matchIdx !== -1) {
+              usedSegIdx.add(matchIdx);
+              const seg = unmatchedSegs[matchIdx];
+              removedMap.set(optId, {
+                id: optId,
+                label: seg.label,
+                price: seg.unitPrice,
+                isRemoved: true,
+              });
+            }
+          }
+        } else {
+          const labels = line.value.split(',').map(s => s.trim()).filter(Boolean);
+          const unmatchedLabels = labels.filter(lbl => !knownLabels.has(lbl));
+          stillMissing.forEach((optId, idx) => {
+            const lbl = unmatchedLabels[idx];
+            if (lbl) {
+              removedMap.set(optId, { id: optId, label: lbl, isRemoved: true });
+            }
+          });
+        }
+      }
+
+      // 2° pass: fallback per eventuali opzioni rimaste senza nome nel riepilogo
+      for (const r of responses) {
+        const ans = r.answers?.[q.id];
+        if (!ans) continue;
+
+        if (isQtyMapType && typeof ans === 'object' && !Array.isArray(ans)) {
+          const quantities = ans as Record<string, number>;
+          const positiveEntries = Object.entries(quantities).filter(([, qty]) => (qty ?? 0) > 0);
+          for (const [optId, qty] of positiveEntries) {
+            if (knownIds.has(optId) || removedMap.has(optId)) continue;
+            const inferredPrice =
+              q.type === 'price_item' && positiveEntries.length === 1 && typeof r.total === 'number' && qty > 0
+                ? r.total / qty
+                : undefined;
+            removedMap.set(optId, {
+              id: optId,
+              label: `Opzione rimossa (${optId})`,
+              price: inferredPrice,
+              isRemoved: true,
+            });
+          }
+        } else {
+          const ids = Array.isArray(ans) ? ans : [ans as string];
+          for (const optId of ids) {
+            if (!optId || typeof optId !== 'string') continue;
+            if (knownIds.has(optId) || removedMap.has(optId)) continue;
+            removedMap.set(optId, {
+              id: optId,
+              label: `Opzione rimossa (${optId})`,
+              isRemoved: true,
+            });
+          }
+        }
+      }
+    }
+
+    return {
+      ...q,
+      options: [...baseOptions, ...Array.from(removedMap.values())],
+      isRemovedQuestion,
+    };
+  };
+
+  const result: ExtendedQuestion[] = form.questions.map(q => enrichQuestion(q, false));
+
+  // Controlla anche eventuali domande eliminate interamente ma ancora presenti nelle risposte
+  const currentQuestionIds = new Set(form.questions.map(q => q.id));
+  const archivedQuestionMap = new Map((form.archivedQuestions ?? []).map(q => [q.id, q]));
+  const extraQuestionIds = new Set<string>();
+
+  for (const r of responses) {
+    for (const [qId, val] of Object.entries(r.answers ?? {})) {
+      if (currentQuestionIds.has(qId) || val == null || val === '') continue;
+      if (typeof val === 'object' && !Array.isArray(val)) {
+        const hasPositive = Object.values(val as Record<string, number>).some(v => (v ?? 0) > 0);
+        if (!hasPositive) continue;
+      }
+      if (Array.isArray(val) && val.length === 0) continue;
+      extraQuestionIds.add(qId);
+    }
+  }
+
+  for (const qId of Array.from(extraQuestionIds)) {
+    const archived = archivedQuestionMap.get(qId);
+    if (archived) {
+      result.push(enrichQuestion(archived, true));
+    } else {
+      const sampleVal = responses.map(r => r.answers?.[qId]).find(v => v != null && v !== '');
+      let inferredType: FormQuestion['type'] = 'text';
+      if (typeof sampleVal === 'object' && !Array.isArray(sampleVal)) {
+        inferredType = 'quantity_picker';
+      } else if (Array.isArray(sampleVal)) {
+        inferredType = 'multiple_choice';
+      } else if (typeof sampleVal === 'number') {
+        inferredType = 'number';
+      }
+      result.push(
+        enrichQuestion(
+          {
+            id: qId,
+            type: inferredType,
+            label: `Domanda rimossa (${qId})`,
+            required: false,
+            options: [],
+          },
+          true
+        )
+      );
+    }
+  }
+
+  return result;
+}
+
+function getAnswerLabel(questions: ExtendedQuestion[], questionId: string, value: any): string {
+  const q = questions.find(q => q.id === questionId);
   if (!q) return String(value ?? '—');
   if (!value && value !== 0) return '—';
   if (q.type === 'quantity_picker' && q.options) {
@@ -93,12 +320,12 @@ const OPTION_COLORS = [
 ];
 
 // ── Statistiche per domanda ──────────────────────────────────────────────────
-function QuestionStats({ form, responses }: { form: FormSchema; responses: FormResponse[] }) {
+function QuestionStats({ questions, responses }: { questions: ExtendedQuestion[]; responses: FormResponse[] }) {
   const total = responses.length;
 
   return (
     <div className="space-y-5">
-      {form.questions.map(q => {
+      {questions.map(q => {
         // Domande con opzioni (scelta, prezzo, quantità)
         if (
           q.type === 'single_choice' || q.type === 'multiple_choice' ||
@@ -151,7 +378,14 @@ function QuestionStats({ form, responses }: { form: FormSchema; responses: FormR
               <CardHeader className="pb-2 pt-4 px-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <CardTitle className="text-sm font-semibold leading-snug">{q.label}</CardTitle>
+                    <CardTitle className="text-sm font-semibold leading-snug flex items-center gap-2 flex-wrap">
+                      <span>{q.label}</span>
+                      {q.isRemovedQuestion && (
+                        <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-300 bg-amber-50 px-1.5 py-0">
+                          Domanda rimossa
+                        </Badge>
+                      )}
+                    </CardTitle>
                     <CardDescription className="text-xs mt-0.5">
                       {answeredCount} di {total} risposte
                       {isQuantity && ` · totale unità: ${Object.values(totalQty).reduce((a, b) => a + b, 0)}`}
@@ -176,7 +410,14 @@ function QuestionStats({ form, responses }: { form: FormSchema; responses: FormR
                   return (
                     <div key={opt.id} className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-sm">
-                        <span className="font-medium truncate flex-1">{opt.label}</span>
+                        <span className="font-medium truncate flex-1 flex items-center gap-1.5">
+                          <span className="truncate">{opt.label}</span>
+                          {opt.isRemoved && (
+                            <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-300 bg-amber-50 px-1.5 py-0 shrink-0">
+                              Rimossa
+                            </Badge>
+                          )}
+                        </span>
                         <div className="flex items-center gap-2 shrink-0">
                           {hasPrices && opt.price != null && (
                             <span className="text-xs text-muted-foreground">
@@ -335,6 +576,11 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
     return () => unsub();
   }, [firestore, form.id, form.generateCollection]);
 
+  const effectiveQuestions = useMemo(
+    () => buildEffectiveQuestions(form, responses, collectionRows),
+    [form, responses, collectionRows]
+  );
+
   const totalResponses = responses.length;
   const anonymousCount = responses.filter(r => r.isAnonymous).length;
   const linkedCount = responses.filter(r => !r.isAnonymous).length;
@@ -342,7 +588,7 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
     if (r.total != null) return sum + r.total;
     // Fallback: ricalcola da risposte se total non salvato
     let t = 0;
-    for (const q of form.questions) {
+    for (const q of effectiveQuestions) {
       if (q.type !== 'price_item' || !q.options) continue;
       const ans = r.answers[q.id];
       if (!ans) continue;
@@ -361,13 +607,13 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
     }
     return sum + t;
   }, 0);
-  const hasPriceQuestions = form.questions.some(
+  const hasPriceQuestions = effectiveQuestions.some(
     q => q.type === 'price_item' && q.options?.some(o => typeof o.price === 'number' && o.price > 0)
   );
 
   const exportCsv = () => {
     const headers = ['Data', 'Compilatore', 'Email', 'Telefono', 'Tipo', 'Totale €',
-      ...form.questions.map(q => q.label)];
+      ...effectiveQuestions.map(q => q.label)];
     const rows = responses.map(r => [
       formatDate(r.submittedAt),
       r.displayName ?? '—',
@@ -375,7 +621,7 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
       (r as any).phone ?? '—',
       r.isAnonymous ? 'Anonimo' : r.userId ? 'Registrato' : 'Esterno',
       r.total?.toFixed(2) ?? '0.00',
-      ...form.questions.map(q => getAnswerLabel(form, q.id, r.answers[q.id])),
+      ...effectiveQuestions.map(q => getAnswerLabel(effectiveQuestions, q.id, r.answers[q.id])),
     ]);
     const csv = [headers, ...rows]
       .map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
@@ -579,7 +825,7 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
               <p className="text-xs mt-1">Le statistiche appariranno quando arriveranno le prime risposte.</p>
             </div>
           ) : (
-            <QuestionStats form={form} responses={responses} />
+            <QuestionStats questions={effectiveQuestions} responses={responses} />
           )}
         </TabsContent>
 
@@ -636,12 +882,15 @@ export function FormResponsesDashboard({ form, canEdit }: Props) {
                   </CardHeader>
                   <CardContent className="px-4 py-3">
                     <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2">
-                      {form.questions.map(q => {
-                        const label = getAnswerLabel(form, q.id, r.answers[q.id]);
+                      {effectiveQuestions.map(q => {
+                        const label = getAnswerLabel(effectiveQuestions, q.id, r.answers[q.id]);
                         if (label === '—') return null;
                         return (
                           <div key={q.id} className="space-y-0.5">
-                            <p className="text-xs text-muted-foreground">{q.label}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {q.label}
+                              {q.isRemovedQuestion && ' (rimossa)'}
+                            </p>
                             <p className="text-sm font-medium">{label}</p>
                           </div>
                         );

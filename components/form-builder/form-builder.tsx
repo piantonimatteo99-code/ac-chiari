@@ -138,13 +138,43 @@ export function FormBuilder({ projectId, existingForm, onSaved }: Props) {
 
     setIsSaving(true);
     try {
-      const sanitizedQuestions = sanitizeForFirestore(questions) as typeof questions;
+      // Preserva eventuali opzioni o domande rimosse per non perdere le statistiche storiche
+      const prevQuestionsById = new Map<string, FormQuestion>();
+      for (const pq of existingForm?.questions ?? []) prevQuestionsById.set(pq.id, pq);
+      for (const aq of existingForm?.archivedQuestions ?? []) prevQuestionsById.set(aq.id, aq);
+
+      const questionsWithArchive = questions.map(q => {
+        const prev = prevQuestionsById.get(q.id);
+        if (!prev) return q;
+        const currentOptIds = new Set((q.options ?? []).map(o => o.id));
+        const prevAllOpts = [
+          ...(prev.options ?? []),
+          ...(prev.archivedOptions ?? []),
+        ];
+        const archivedOptsMap = new Map<string, (typeof prevAllOpts)[number]>();
+        for (const o of prevAllOpts) {
+          if (!currentOptIds.has(o.id) && !archivedOptsMap.has(o.id)) {
+            archivedOptsMap.set(o.id, o);
+          }
+        }
+        const archivedOptions = Array.from(archivedOptsMap.values());
+        return archivedOptions.length > 0 ? { ...q, archivedOptions } : q;
+      });
+
+      const currentQuestionIds = new Set(questions.map(q => q.id));
+      const archivedQuestions = Array.from(prevQuestionsById.values()).filter(
+        pq => !currentQuestionIds.has(pq.id)
+      );
+
+      const sanitizedQuestions = sanitizeForFirestore(questionsWithArchive) as typeof questions;
+      const sanitizedArchivedQuestions = sanitizeForFirestore(archivedQuestions) as typeof questions;
       const payload = {
         projectId,
         createdBy: user.uid,
         title: title.trim(),
         description: description.trim() || null,
         questions: sanitizedQuestions,
+        archivedQuestions: sanitizedArchivedQuestions.length > 0 ? sanitizedArchivedQuestions : null,
         isPublic,
         allowAnonymous,
         allowPortalLogin,

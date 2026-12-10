@@ -29,6 +29,7 @@ export interface FormQuestion {
   minValue?: number;      // per number
   maxValue?: number;      // per number
   allowQuantity?: boolean; // solo per price_item: permette di inserire una quantità per ogni opzione (prezzo × quantità)
+  archivedOptions?: QuestionOption[]; // opzioni rimosse dal modulo ma mantenute per le statistiche storiche
 }
 
 export interface FormSchema {
@@ -38,6 +39,7 @@ export interface FormSchema {
   title: string;
   description?: string;
   questions: FormQuestion[];
+  archivedQuestions?: FormQuestion[]; // domande rimosse dal modulo ma mantenute per le statistiche storiche
   isPublic: boolean;        // se accessibile via link senza auth
   allowAnonymous: boolean;  // se si può compilare senza account
   generateCollection: boolean; // "Genera raccolta automatica"
