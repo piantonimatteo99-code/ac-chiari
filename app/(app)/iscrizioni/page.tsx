@@ -12,6 +12,7 @@ import { IscrizioneFamigliaCard, type PaymentSelection } from '@/components/iscr
 import { Button } from '@/components/ui/button';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 import type { Tariffa } from '../tesserati/tariffe/page';
+import type { Group } from '../admin/gestione-gruppi/tutti-i-gruppi/page';
 
 import dynamic from 'next/dynamic';
 import { UserProfileDialog } from '@/components/user-profile-dialog';
@@ -35,6 +36,7 @@ export interface UnifiedMember extends Partial<Membro>, Partial<UserData> {
   dataNascita?: string;
   codiceFiscale?: string;
   luogoNascita?: string;
+  isEducator?: boolean;
 }
 
 
@@ -83,6 +85,28 @@ export default function IscrizioniPage() {
     }, [firestore]);
     const { data: tariffe, isLoading: isLoadingTariffe } = useCollection<Tariffa>(tariffeQuery);
 
+    const gruppiQuery = useMemoFirebase(() => {
+        if (!firestore) return null;
+        return collection(firestore, 'gruppi');
+    }, [firestore]);
+    const { data: gruppi, isLoading: isLoadingGruppi } = useCollection<Group>(gruppiQuery);
+
+    const educatoriGroup = useMemo(() => {
+        if (!gruppi) return undefined;
+        return gruppi.find(g => g.name?.trim().toLowerCase() === 'educatori')
+            ?? gruppi.find(g => g.name?.toLowerCase().includes('educator'));
+    }, [gruppi]);
+
+    const educatorUserIds = useMemo(() => {
+        const ids = new Set<string>();
+        if (userData?.roles?.includes('educatore') && userData.id) {
+            ids.add(userData.id);
+        }
+        gruppi?.forEach(g => (g.educatorIds ?? []).forEach(id => ids.add(id)));
+        educatoriGroup?.memberIds?.forEach(id => ids.add(id));
+        return ids;
+    }, [userData, gruppi, educatoriGroup]);
+
     // Mappa id→Membro per accesso rapido dai figli ghost nella card
     const membroById = useMemo((): Record<string, Membro> => {
         if (!membri) return {};
@@ -104,6 +128,8 @@ export default function IscrizioniPage() {
                 // Propaga i campi anagrafici necessari per la verifica tesseramento
                 codiceFiscale: userData.codiceFiscale,
                 luogoNascita: userData.luogoNascita,
+                roles: userData.roles,
+                isEducator: educatorUserIds.has(userData.id),
             });
         }
 
@@ -120,6 +146,7 @@ export default function IscrizioniPage() {
                         // Propaga i campi anagrafici necessari per la verifica tesseramento
                         codiceFiscale: membro.codiceFiscale,
                         luogoNascita: membro.luogoNascita,
+                        isEducator: educatorUserIds.has(membro.id),
                     });
                 }
             });
@@ -127,12 +154,13 @@ export default function IscrizioniPage() {
 
         return allFamilyMembers;
 
-    }, [userData, membri]);
+    }, [userData, membri, educatorUserIds]);
 
     const relevantRaccolte = useMemo(() => {
         if (!raccolte || userAndFamily.length === 0) return [];
         
         const familyGroupIds = new Set(userAndFamily.map(member => member.groupId).filter(Boolean));
+        const hasEducatorInFamily = userAndFamily.some(member => member.isEducator);
 
         return raccolte.filter(raccolta => {
             const activePhases = [
@@ -151,14 +179,16 @@ export default function IscrizioniPage() {
                 return true;
             }
 
-            const inGroup = raccolta.gruppiId.some(groupId => familyGroupIds.has(groupId));
+            // Priorità gruppo Educatori: se almeno un membro è educatore e la raccolta include il gruppo Educatori
+            const inEducatoriGroup = !!(hasEducatorInFamily && educatoriGroup && raccolta.gruppiId.includes(educatoriGroup.id));
+            const inGroup = inEducatoriGroup || raccolta.gruppiId.some(groupId => familyGroupIds.has(groupId));
             if (!inGroup) return false;
 
             if (raccolta.tipo === 'tesseramento') return true;
 
             return true;
         });
-    }, [raccolte, userAndFamily, currentUserId]);
+    }, [raccolte, userAndFamily, currentUserId, educatoriGroup]);
     
     const { totalDue, membersToPayCount, paymentItems, relevantRaccolteForDialog } = useMemo(() => {
         let total = 0;
@@ -199,7 +229,7 @@ export default function IscrizioniPage() {
         };
     }, [paymentSelections, relevantRaccolte]);
 
-    const isLoading = isUserLoading || isLoadingRaccolte || isLoadingMembri || isLoadingTariffe;
+    const isLoading = isUserLoading || isLoadingRaccolte || isLoadingMembri || isLoadingTariffe || isLoadingGruppi;
     
     const handleOpenPaymentDialog = () => {
         if (totalDue > 0) {
@@ -269,6 +299,7 @@ export default function IscrizioniPage() {
                         onOpenUserProfile={() => setIsProfileOpen(true)}
                         onEditFamiliare={handleOpenEditFamiliare}
                         membroById={membroById}
+                        educatoriGroupId={educatoriGroup?.id}
                     />
                 );
             })}

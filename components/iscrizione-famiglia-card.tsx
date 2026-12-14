@@ -38,6 +38,8 @@ interface IscrizioneFamigliaCardProps {
     onEditFamiliare?: (membro: Membro) => void;
     /** Mappa di id→Membro per i figli ghost (dall'elenco membri Firestore) */
     membroById?: Record<string, Membro>;
+    /** ID del gruppo Educatori (ha priorità per gli educatori) */
+    educatoriGroupId?: string;
 }
 
 type PaymentPhase = 'caparra' | 'saldo';
@@ -66,19 +68,32 @@ const getTariffaForMember = (member: UnifiedMember, tariffe: Tariffa[]): Tariffa
     return undefined;
 };
 
-export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionChange, tariffe, currentUserId, onOpenUserProfile, onEditFamiliare, membroById }: IscrizioneFamigliaCardProps) {
+export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionChange, tariffe, currentUserId, onOpenUserProfile, onEditFamiliare, membroById, educatoriGroupId }: IscrizioneFamigliaCardProps) {
     const firestore = useFirestore();
     const isFromForm = !!(raccolta as any).fromFormId;
+
+    const getEffectiveGroupId = useCallback((member: UnifiedMember): string | undefined => {
+        const isEducator = !!(member.isEducator || member.roles?.includes('educatore'));
+        if (educatoriGroupId && raccolta.gruppiId.includes(educatoriGroupId) && isEducator) {
+            return educatoriGroupId;
+        }
+        return member.groupId;
+    }, [educatoriGroupId, raccolta.gruppiId]);
+
     const relevantMembers = useMemo(() => {
         let members: UnifiedMember[];
         // Raccolta da modulo: mostra chi è nei confermatiIds anche senza gruppo
         if (isFromForm) {
-            members = familyMembers.filter(member =>
-                (member.groupId && raccolta.gruppiId.includes(member.groupId)) ||
-                raccolta.confermatiIds?.includes(member.id)
-            );
+            members = familyMembers.filter(member => {
+                const effGroupId = getEffectiveGroupId(member);
+                return (effGroupId && raccolta.gruppiId.includes(effGroupId)) ||
+                    raccolta.confermatiIds?.includes(member.id);
+            });
         } else {
-            members = familyMembers.filter(member => member.groupId && raccolta.gruppiId.includes(member.groupId));
+            members = familyMembers.filter(member => {
+                const effGroupId = getEffectiveGroupId(member);
+                return effGroupId && raccolta.gruppiId.includes(effGroupId);
+            });
         }
         // Deduplica per ID (evita righe doppie se l'utente compare sia come userData sia come membro)
         const seen = new Set<string>();
@@ -87,7 +102,7 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
             seen.add(m.id);
             return true;
         });
-    }, [familyMembers, raccolta.gruppiId, raccolta.confermatiIds, isFromForm]);
+    }, [familyMembers, raccolta.gruppiId, raccolta.confermatiIds, isFromForm, getEffectiveGroupId]);
 
     const [selectedStandardMembers, setSelectedStandardMembers] = useState<Record<string, Set<PaymentPhase>>>(
         () => Object.fromEntries(relevantMembers.map(m => [m.id, new Set<PaymentPhase>()]))
@@ -180,11 +195,61 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
         });
     };
 
-    // Standard Raccolta: Memoized calculation
-    const familyMemberCount = useMemo(() => {
+    // Conta solo i familiari confermati che pagano effettivamente (> €0) per lo sconto fratelli
+    const payingFamilyMemberCount = useMemo(() => {
         const confirmedIds = new Set(raccolta.confermatiIds || []);
-        return familyMembers.filter(m => confirmedIds.has(m.id)).length;
-    }, [familyMembers, raccolta.confermatiIds]);
+        const baseSaldo = parseFloat(raccolta.faseSaldo.importo) || 0;
+        return familyMembers.filter(m => {
+            if (!confirmedIds.has(m.id)) return false;
+            const customSaldo = (raccolta as any).formCustomAmounts?.[m.id] as number | undefined;
+            if (customSaldo != null) return customSaldo > 0;
+            const effGroupId = getEffectiveGroupId(m);
+            const customTariff = raccolta.tariffePersonalizzate?.find(t => t.groupId === effGroupId);
+            const customImporto = customTariff?.importoSaldo;
+            if (customImporto !== undefined && customImporto !== '') {
+                const v = parseFloat(customImporto);
+                if (!isNaN(v) && v >= 0) return v > 0;
+            }
+            return baseSaldo > 0;
+        }).length;
+    }, [familyMembers, raccolta, getEffectiveGroupId]);
+
+    const resolvePhaseAmount = useCallback((member: UnifiedMember, phase: 'caparra' | 'saldo'): { amount: number; isFromForm: boolean } => {
+        const effGroupId = getEffectiveGroupId(member);
+        const customTariff = raccolta.tariffePersonalizzate?.find(t => t.groupId === effGroupId);
+
+        if (phase === 'caparra') {
+            const baseCaparra = parseFloat(raccolta.faseCaparra.importo) || 0;
+            const customImporto = customTariff?.importoCaparra;
+            if (customImporto !== undefined && customImporto !== '') {
+                const v = parseFloat(customImporto);
+                if (!isNaN(v) && v >= 0) return { amount: v, isFromForm: false };
+            }
+            return { amount: baseCaparra, isFromForm: false };
+        }
+
+        // Precedenza 1: importo personalizzato da modulo (formCustomAmounts)
+        const customSaldo = (raccolta as any).formCustomAmounts?.[member.id] as number | undefined;
+        if (customSaldo != null) {
+            return { amount: customSaldo, isFromForm: true };
+        }
+
+        // Precedenza 2: tariffa personalizzata per gruppo (senza sconto fratelli)
+        const baseSaldo = parseFloat(raccolta.faseSaldo.importo) || 0;
+        const customImporto = customTariff?.importoSaldo;
+        if (customImporto !== undefined && customImporto !== '') {
+            const v = parseFloat(customImporto);
+            if (!isNaN(v) && v >= 0) return { amount: v, isFromForm: false };
+        }
+
+        // Precedenza 3: sconto fratelli (solo se >= 2 familiari paganti > €0)
+        const scontoFratelliAttivo = raccolta.faseSaldo.tariffaFratelliAttiva && payingFamilyMemberCount >= 2;
+        const importoSaldoFratelli = parseFloat(raccolta.faseSaldo.importoTariffaFratelli || '0') || baseSaldo;
+        return {
+            amount: scontoFratelliAttivo ? importoSaldoFratelli : baseSaldo,
+            isFromForm: false,
+        };
+    }, [raccolta, getEffectiveGroupId, payingFamilyMemberCount]);
 
     const calculateStandardMemberPayments = useCallback((memberId: string) => {
         const member = familyMembers.find(m => m.id === memberId);
@@ -193,24 +258,17 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
         let caparra = 0;
         let saldo = 0;
         const selections = selectedStandardMembers[memberId] || new Set();
-        
-        const baseCaparra = parseFloat(raccolta.faseCaparra.importo) || 0;
-        const baseSaldo = parseFloat(raccolta.faseSaldo.importo) || 0;
-        const scontoFratelliAttivo = raccolta.faseSaldo.tariffaFratelliAttiva && familyMemberCount >= 2;
-        const importoSaldoFratelli = parseFloat(raccolta.faseSaldo.importoTariffaFratelli || '0') || baseSaldo;
-        // Usa l'importo personalizzato del form se disponibile
-        const customSaldo = (raccolta as any).formCustomAmounts?.[memberId] as number | undefined;
 
         if (selections.has('caparra') && raccolta.faseCaparra.attiva && !raccolta.faseCaparra.conclusa && !raccolta.caparraPaidIds?.includes(memberId)) {
-            caparra = baseCaparra;
+            caparra = resolvePhaseAmount(member, 'caparra').amount;
         }
 
         if (selections.has('saldo') && raccolta.faseSaldo.attiva && !raccolta.faseSaldo.conclusa && !raccolta.saldoPaidIds?.includes(memberId)) {
-            saldo = customSaldo ?? (scontoFratelliAttivo ? importoSaldoFratelli : baseSaldo);
+            saldo = resolvePhaseAmount(member, 'saldo').amount;
         }
         
         return { caparra, saldo, totale: caparra + saldo };
-    }, [familyMembers, selectedStandardMembers, raccolta, familyMemberCount]);
+    }, [familyMembers, selectedStandardMembers, raccolta, resolvePhaseAmount]);
 
     // Combined selection result logic
     const selectionResult = useMemo((): PaymentSelection => {
@@ -273,7 +331,7 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
         }
         
         return { totalDue: total, membersToPay: Object.values(membersMap), itemsToPay: items };
-    }, [selectedStandardMembers, selectedTesserati, relevantMembers, familyMemberCount, raccolta, tariffe, calculateStandardMemberPayments]);
+    }, [selectedStandardMembers, selectedTesserati, relevantMembers, payingFamilyMemberCount, raccolta, tariffe, calculateStandardMemberPayments]);
 
     useEffect(() => {
         onSelectionChange(raccolta.id, selectionResult);
@@ -305,26 +363,16 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
             const isConfirmed = !!raccolta.confermatiIds?.includes(member.id);
             const paidIdsKey = `${phase}PaidIds` as 'caparraPaidIds' | 'saldoPaidIds';
             const isPaid = !!raccolta[paidIdsKey]?.includes(member.id);
-            const isSelectable = isConfirmed && !isPaid && !isConcluded && !isCashOnly;
+            const { amount: amountToShow, isFromForm } = resolvePhaseAmount(member, phase);
+            const isFree = amountToShow === 0;
+            const isSelectable = isConfirmed && !isPaid && !isConcluded && !isCashOnly && !isFree;
             const isSelected = selectedStandardMembers[member.id]?.has(phase);
-            
-            const baseCaparra = parseFloat(raccolta.faseCaparra.importo) || 0;
-            const baseSaldo = parseFloat(raccolta.faseSaldo.importo) || 0;
-            const scontoFratelliAttivo = raccolta.faseSaldo.tariffaFratelliAttiva && familyMemberCount >= 2;
-            const importoSaldoFratelli = parseFloat(raccolta.faseSaldo.importoTariffaFratelli || '0') || baseSaldo;
-            // Importo personalizzato da modulo (sovrascrive il saldo fisso della raccolta)
-            const customSaldo = (raccolta as any).formCustomAmounts?.[member.id] as number | undefined;
-            const isFromForm = phase === 'saldo' && customSaldo != null;
-            
-            let amountToShow: number | null = null;
-            if (phase === 'caparra') amountToShow = baseCaparra;
-            else amountToShow = customSaldo ?? (scontoFratelliAttivo ? importoSaldoFratelli : baseSaldo);
             
             const payment = raccolta.paymentDetails?.[phase]?.[member.id];
 
             let content;
             if (isPaid) {
-                const amountPaid = phase === 'caparra' ? baseCaparra : (customSaldo ?? (scontoFratelliAttivo ? importoSaldoFratelli : baseSaldo));
+                const amountPaid = amountToShow;
                  if (payment) {
                     content = (
                         <div className="flex items-center justify-start text-green-600 gap-2 h-full">
@@ -336,10 +384,17 @@ export function IscrizioneFamigliaCard({ raccolta, familyMembers, onSelectionCha
                 } else {
                     content = <div className="flex items-center justify-start text-green-600 gap-2 h-full"><CheckCircle2 className="h-5 w-5" /><span className="text-sm font-medium">€{amountPaid.toFixed(2)}</span></div>;
                 }
+            } else if (isFree && isConfirmed) {
+                content = (
+                    <div className="flex items-center justify-start text-green-600 gap-2 h-full">
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span className="text-sm font-medium">Gratuito (€0.00)</span>
+                    </div>
+                );
             } else if (isCashOnly && isConfirmed && !isConcluded) {
                 content = <div className="flex items-center justify-start h-full"><p className="text-sm text-muted-foreground">Da pagare in contanti <span className='font-medium text-foreground'>{amountToShow > 0 ? `(€${amountToShow.toFixed(2)})` : ''}</span></p></div>;
             } else if (isConcluded || !isSelectable) {
-                content = <div className={cn("flex items-center justify-start gap-2 h-full", !isSelectable && "opacity-50")}><Checkbox checked={false} disabled={true} /><span className="text-sm text-muted-foreground">{amountToShow > 0 ? `€${amountToShow.toFixed(2)}` : ''}</span></div>;
+                content = <div className={cn("flex items-center justify-start gap-2 h-full", !isSelectable && "opacity-50")}><Checkbox checked={false} disabled={true} /><span className="text-sm text-muted-foreground">{isFree ? 'Gratuito (€0.00)' : `€${amountToShow.toFixed(2)}`}</span></div>;
             } else {
                  content = (
                     <div className="flex items-center justify-start gap-2 h-full">

@@ -184,7 +184,7 @@ export default function NuoviIscrittiPage() {
       if (member.id && !processedIds.has(member.id)) combined.push({ ...member });
     });
     return combined.filter(m => {
-      const hasRequired = !!(m.id && m.nome && m.cognome && m.dataNascita);
+      const hasRequired = !!(m.id && m.nome && m.cognome);
       const notAssigned = !m.groupId;
       const notArchived = m.archived === false || m.archived === undefined;
       return hasRequired && notAssigned && notArchived;
@@ -250,44 +250,66 @@ export default function NuoviIscrittiPage() {
     setIsConfirming(true);
     try {
       const batch = writeBatch(firestore);
+      const batch2 = writeBatch(firestore);
+      let hasBatch2Ops = false;
       const { placeholder, realMember } = match;
 
       const memberDocRef = await getMemberDocRef(realMember.id ?? '');
       const groups = groupsData ?? [];
-      const matchingGroup = groups.find(g => g.name === placeholder.gruppo);
+      const placeholderGruppoLower = (placeholder.gruppo ?? '').toLowerCase().trim();
+      const matchingGroup =
+        groups.find(g => (g.memberIds ?? []).includes(placeholder.id)) ||
+        groups.find(g => g.name.toLowerCase().trim() === placeholderGruppoLower);
 
-      if (memberDocRef && matchingGroup) {
-        batch.update(memberDocRef, {
-          groupId: matchingGroup.id,
-          groupName: matchingGroup.name,
-        });
+      if (memberDocRef) {
+        const memberUpdates: Record<string, any> = {};
+        if (matchingGroup) {
+          memberUpdates.groupId = matchingGroup.id;
+          memberUpdates.groupName = matchingGroup.name;
+        }
+        if ((placeholder as any).tesseramento && !realMember.tesseramento) {
+          memberUpdates.tesseramento = (placeholder as any).tesseramento;
+        }
+        if (Object.keys(memberUpdates).length > 0) {
+          batch.update(memberDocRef, memberUpdates);
+        }
+      }
+
+      if (matchingGroup && realMember.id) {
         batch.update(doc(firestore, 'gruppi', matchingGroup.id), {
           memberIds: arrayUnion(realMember.id),
         });
       }
 
-      const placeholderGroup = groups.find(g => g.name === placeholder.gruppo);
-      if (placeholderGroup) {
-        batch.update(doc(firestore, 'gruppi', placeholderGroup.id), {
-          memberIds: arrayRemove(placeholder.id)
-        });
-      }
+      // Rimuovi il placeholder da qualsiasi gruppo in cui era presente (in batch2 per evitare conflitti sullo stesso doc)
+      groups.forEach(g => {
+        if ((g.memberIds ?? []).includes(placeholder.id)) {
+          batch2.update(doc(firestore, 'gruppi', g.id), {
+            memberIds: arrayRemove(placeholder.id),
+          });
+          hasBatch2Ops = true;
+        }
+      });
 
       // --- 1. Migrazione Presenze (Attendances) ---
-      const partQuery = query(collectionGroup(firestore, 'partecipanti'), where('membroId', '==', placeholder.id));
-      const partSnap = await getDocs(partQuery);
-      partSnap.docs.forEach((d) => {
-        const oldRef = d.ref;
-        const newRef = doc(oldRef.parent, realMember.id);
-        const data = d.data() as any;
-        batch.set(newRef, {
-           ...data,
-           membroId: realMember.id,
-           nome: realMember.nome,
-           cognome: realMember.cognome
+      try {
+        const partQuery = query(collectionGroup(firestore, 'partecipanti'), where('membroId', '==', placeholder.id));
+        const partSnap = await getDocs(partQuery);
+        partSnap.docs.forEach((d) => {
+          const oldRef = d.ref;
+          const newRef = doc(oldRef.parent, realMember.id);
+          const data = d.data() as any;
+          batch.set(newRef, {
+             ...data,
+             membroId: realMember.id,
+             nome: realMember.nome,
+             cognome: realMember.cognome
+          });
+          batch.delete(oldRef);
         });
-        batch.delete(oldRef);
-      });
+      } catch (presErr) {
+        console.warn('Migrazione presenze saltata (indice mancante?):', presErr);
+      }
 
       // --- 2. Migrazione Movimenti in Contanti ---
       const movQuery = query(collection(firestore, 'movimenti-contanti'), where('membroId', '==', placeholder.id));
@@ -306,7 +328,7 @@ export default function NuoviIscrittiPage() {
              if (!arr) return arr;
              if (arr.includes(placeholder.id)) {
                  changed = true;
-                 return arr.filter(id => id !== placeholder.id).concat(realMember.id);
+                 return Array.from(new Set(arr.filter(id => id !== placeholder.id).concat(realMember.id)));
              }
              return arr;
          };
@@ -338,14 +360,14 @@ export default function NuoviIscrittiPage() {
          }
          
          if (changed) {
-             batch.update(d.ref, {
-                 confermatiIds,
-                 caparraPaidIds,
-                 saldoPaidIds,
-                 tesseratiIds,
-                 paymentDetails: newPaymentDetails,
-                 partecipanti: newPartecipanti
-             });
+             const updateData: Record<string, any> = {};
+             if (confermatiIds !== undefined) updateData.confermatiIds = confermatiIds;
+             if (caparraPaidIds !== undefined) updateData.caparraPaidIds = caparraPaidIds;
+             if (saldoPaidIds !== undefined) updateData.saldoPaidIds = saldoPaidIds;
+             if (tesseratiIds !== undefined) updateData.tesseratiIds = tesseratiIds;
+             if (data.paymentDetails !== undefined) updateData.paymentDetails = newPaymentDetails;
+             if (newPartecipanti !== undefined) updateData.partecipanti = newPartecipanti;
+             batch.update(d.ref, updateData);
          }
       });
 
@@ -353,6 +375,7 @@ export default function NuoviIscrittiPage() {
       batch.delete(doc(firestore, 'imported-members', placeholder.id));
 
       await batch.commit();
+      if (hasBatch2Ops) await batch2.commit();
       setConfirmingMatch(null);
       await loadImported();
     } catch (e) {
@@ -486,7 +509,15 @@ export default function NuoviIscrittiPage() {
                     <TableRow key={member.id}>
                       <TableCell className="font-medium">{member.nome}</TableCell>
                       <TableCell>{member.cognome}</TableCell>
-                      <TableCell>{formatDate(member.dataNascita)}</TableCell>
+                      <TableCell>
+                        {member.dataNascita ? (
+                          formatDate(member.dataNascita)
+                        ) : (
+                          <Badge variant="outline" className="border-amber-400 text-amber-700 bg-amber-50 dark:bg-amber-950/30">
+                            Data mancante
+                          </Badge>
+                        )}
+                      </TableCell>
                       <TableCell className="text-center">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>

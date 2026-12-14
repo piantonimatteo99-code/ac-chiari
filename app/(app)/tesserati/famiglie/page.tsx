@@ -131,7 +131,7 @@ export default function FamigliePage() {
             // Aggiungi il capofamiglia da users SOLO se non è già presente nella sotto-collezione membri
             const capofamigliaGiaPresente = altriMembri.some(m => m.id === famiglia.uidCapofamiglia);
 
-            if (!capofamigliaGiaPresente && capofamigliaUser && capofamigliaUser.nome && capofamigliaUser.cognome && capofamigliaUser.dataNascita) {
+            if (!capofamigliaGiaPresente && capofamigliaUser && capofamigliaUser.nome && capofamigliaUser.cognome) {
                 membri.push({
                     id: capofamigliaUser.id,
                     nome: capofamigliaUser.nome,
@@ -213,7 +213,15 @@ export default function FamigliePage() {
                                                       return (
                                                         <TableRow key={membro.id}>
                                                             <TableCell>{membro.nome} {membro.cognome}</TableCell>
-                                                            <TableCell>{formatDate(membro.dataNascita)}</TableCell>
+                                                            <TableCell>
+                                                                {membro.dataNascita ? (
+                                                                    formatDate(membro.dataNascita)
+                                                                ) : (
+                                                                    <Badge variant="outline" className="border-amber-400 text-amber-700 bg-amber-50 dark:bg-amber-950/30">
+                                                                        Data mancante
+                                                                    </Badge>
+                                                                )}
+                                                            </TableCell>
                                                             <TableCell>{membro.groupName || ''}</TableCell>
                                                             <TableCell>
                                                                 {isTesserato ? (

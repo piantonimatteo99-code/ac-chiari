@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter } from '@/components/ui/table';
 import type { UserData } from '@/src/hooks/use-user-data';
@@ -182,31 +182,41 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
     return Array.from(groups.entries()).map(([id, name]) => ({ id, name }));
   }, [targetGroupMembers]);
 
+  const isMemberPayingSaldo = useCallback((member: UnifiedMember): boolean => {
+    const fc = (raccolta as any).formCustomAmounts?.[member.id] as number | undefined;
+    if (fc != null) return fc > 0;
+    const ct = raccolta.tariffePersonalizzate?.find(t => t.groupId === member.groupId);
+    const ci = ct?.importoSaldo;
+    if (ci !== undefined && ci !== '') {
+      const v = parseFloat(ci);
+      if (!isNaN(v) && v >= 0) return v > 0;
+    }
+    return (parseFloat(faseSaldo.importo) || 0) > 0;
+  }, [raccolta, faseSaldo.importo]);
+
   const familyCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     if (!raccolta.confermatiIds) return counts;
 
     allMembers.forEach(member => {
-        if (member.familyId && raccolta.confermatiIds.includes(member.id)) {
+        if (member.familyId && raccolta.confermatiIds.includes(member.id) && isMemberPayingSaldo(member)) {
             counts[member.familyId] = (counts[member.familyId] || 0) + 1;
         }
     });
     return counts;
-  }, [allMembers, raccolta.confermatiIds]);
+  }, [allMembers, raccolta.confermatiIds, isMemberPayingSaldo]);
 
-  // Conta i fratelli che hanno PAGATO il saldo (usato in calculatePaidTotal)
-  // Coerente con la formula retroattiva: N fratelli pagati â†’ N Ã— scontato
   const paidSaldoFamilyCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     if (!raccolta.saldoPaidIds) return counts;
 
     allMembers.forEach(member => {
-        if (member.familyId && raccolta.saldoPaidIds!.includes(member.id)) {
+        if (member.familyId && raccolta.saldoPaidIds!.includes(member.id) && isMemberPayingSaldo(member)) {
             counts[member.familyId] = (counts[member.familyId] || 0) + 1;
         }
     });
     return counts;
-  }, [allMembers, raccolta.saldoPaidIds]);
+  }, [allMembers, raccolta.saldoPaidIds, isMemberPayingSaldo]);
 
   /**
    * Calcola, per ogni membro nel carrello, l'importo da incassare.
@@ -263,11 +273,17 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
       const member = allMembers.find(m => m.id === memberId);
       if (!member) return;
       if (member.isFromForm) { amounts[memberId] = member.total ?? 0; return; }
+      if (cartPhase === 'saldo') {
+        const formCustom = (raccolta as any).formCustomAmounts?.[memberId] as number | undefined;
+        if (formCustom != null) { amounts[memberId] = formCustom; return; }
+      }
       const customTariff = raccolta.tariffePersonalizzate?.find(t => t.groupId === member.groupId);
       const customImporto = cartPhase === 'caparra' ? customTariff?.importoCaparra : customTariff?.importoSaldo;
-      const importo = (customImporto !== undefined && customImporto !== '')
-        ? (parseFloat(customImporto) || parseFloat(faseData.importo) || 0)
-        : (parseFloat(faseData.importo) || 0);
+      let importo = parseFloat(faseData.importo) || 0;
+      if (customImporto !== undefined && customImporto !== '') {
+        const v = parseFloat(customImporto);
+        if (!isNaN(v) && v >= 0) importo = v;
+      }
       amounts[memberId] = importo;
     });
 
@@ -315,9 +331,11 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
       const tariffa = getTariffaForMember(member, tariffe);
       if (!tariffa) return 0;
       // Calcola il totale considerando lo sconto fratelli (stessa logica del carrello)
-      const familyCount = allMembers.filter(
-        m => m.familyId === member.familyId && raccolta.gruppiId.includes(m.groupId ?? '')
-      ).length;
+      const familyCount = member.familyId
+        ? allMembers.filter(
+            m => m.familyId === member.familyId && raccolta.gruppiId.includes(m.groupId ?? '')
+          ).length
+        : 1;
       if (familyCount >= 4) return tariffa.gratuita ?? 0;
       if (familyCount >= 2) return tariffa.quotaScontata ?? 0;
       return tariffa.quotaIntera ?? 0;
@@ -342,10 +360,13 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
     const confermaImporto = getPhaseImporto(faseConferma.importo, customTariff?.importoConferma);
     const caparraImporto = getPhaseImporto(faseCaparra.importo, customTariff?.importoCaparra);
     
-    let saldoImporto = getPhaseImporto(faseSaldo.importo, customTariff?.importoSaldo);
+    const formCustomSaldo = (raccolta as any).formCustomAmounts?.[member.id] as number | undefined;
+    let saldoImporto = formCustomSaldo != null
+      ? formCustomSaldo
+      : getPhaseImporto(faseSaldo.importo, customTariff?.importoSaldo);
     
-    // Applica sconto fratelli solo se non c'Ã¨ tariffa personalizzata per il saldo
-    if (!customTariff?.importoSaldo && faseSaldo.tariffaFratelliAttiva && member.familyId && (familyCounts[member.familyId] || 0) >= 2) {
+    // Applica sconto fratelli solo se non c'è formCustomAmounts né tariffa personalizzata per il saldo
+    if (formCustomSaldo == null && !customTariff?.importoSaldo && faseSaldo.tariffaFratelliAttiva && member.familyId && (familyCounts[member.familyId] || 0) >= 2) {
         saldoImporto = parseFloat(faseSaldo.importoTariffaFratelli || '0') || saldoImporto;
     }
 
@@ -395,10 +416,11 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
         paidTotal += getPhaseImporto(faseCaparra.importo, customTariff?.importoCaparra);
     }
     if (faseSaldo.attiva && hasPaidSaldo) {
-        let saldoImporto = getPhaseImporto(faseSaldo.importo, customTariff?.importoSaldo);
-        // Applica sconto fratelli solo se non c'Ã¨ tariffa personalizzata per il saldo
-        // e se >= 2 fratelli hanno effettivamente PAGATO (non solo confermato)
-        if (!customTariff?.importoSaldo && faseSaldo.tariffaFratelliAttiva && member.familyId && (paidSaldoFamilyCounts[member.familyId] || 0) >= 2) {
+        const formCustomSaldo = (raccolta as any).formCustomAmounts?.[member.id] as number | undefined;
+        let saldoImporto = formCustomSaldo != null
+          ? formCustomSaldo
+          : getPhaseImporto(faseSaldo.importo, customTariff?.importoSaldo);
+        if (formCustomSaldo == null && !customTariff?.importoSaldo && faseSaldo.tariffaFratelliAttiva && member.familyId && (paidSaldoFamilyCounts[member.familyId] || 0) >= 2) {
             saldoImporto = parseFloat(faseSaldo.importoTariffaFratelli || '0') || saldoImporto;
         }
         paidTotal += saldoImporto;
@@ -448,7 +470,7 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
     const totalPaid = filteredMembers.reduce((sum, member) => sum + calculatePaidTotal(member), 0);
     const totalDue = filteredMembers.reduce((sum, member) => sum + calculateTotal(member), 0);
     return { totalPaid, totalDue };
-  }, [filteredMembers]);
+  }, [filteredMembers, tariffe, allMembers, raccolta]);
 
 
   const visibleColumnCount = Object.values(columnVisibility).filter(Boolean).length;
@@ -637,7 +659,7 @@ export function MembriRaccoltaList({ raccolta, targetGroupMembers, allMembers, i
                  let canAddToCart = false;
                  if (isEducatore && canActOnMember) {
                    if (raccolta.tipo === 'tesseramento') {
-                     canAddToCart = !isAlreadyTesserated;
+                     canAddToCart = !isAlreadyTesserated && !!getTariffaForMember(member, tariffe || []);
                    } else if (cartPhase === 'caparra' && raccolta.faseCaparra.attiva) {
                      canAddToCart = isConfirmed && !hasPaidCaparra;
                    } else if (cartPhase === 'saldo' && raccolta.faseSaldo.attiva) {

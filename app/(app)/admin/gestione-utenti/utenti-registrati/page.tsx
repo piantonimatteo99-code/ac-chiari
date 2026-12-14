@@ -531,21 +531,21 @@ export default function UtentiRegistratiPage() {
       const batch = writeBatch(firestore);
       let fixed = 0;
 
+      // Evita duplicati se il ghost è già presente in un qualsiasi gruppo
+      const alreadyInAnyGroup = new Set<string>();
+      allGroups.forEach((g: any) => (g.memberIds ?? []).forEach((id: string) => alreadyInAnyGroup.add(id)));
+
       for (const ghostDoc of importedSnap.docs) {
         const ghost = ghostDoc.data();
-        if (!ghost.gruppo || ghost.matchedWith) continue;
+        if (!ghost.gruppo || ghost.matchedWith || alreadyInAnyGroup.has(ghostDoc.id)) continue;
         const gruppoLower = ghost.gruppo.toLowerCase().trim();
         const matchingGroup = allGroups.find((g: any) => g.name.toLowerCase().trim() === gruppoLower);
         if (!matchingGroup) continue;
 
-        // Controlla se è già presente nei memberIds
-        const already = (matchingGroup.memberIds ?? []).includes(ghostDoc.id);
-        if (!already) {
-          batch.update(doc(firestore, 'gruppi', matchingGroup.id), {
-            memberIds: arrayUnion(ghostDoc.id),
-          });
-          fixed++;
-        }
+        batch.update(doc(firestore, 'gruppi', matchingGroup.id), {
+          memberIds: arrayUnion(ghostDoc.id),
+        });
+        fixed++;
       }
 
       await batch.commit();
@@ -567,7 +567,9 @@ export default function UtentiRegistratiPage() {
     try {
       const batch = writeBatch(firestore);
       const gruppoPlaceholderLower = (pair.placeholder.gruppo ?? '').toLowerCase().trim();
-      const matchingGroup = groups.find(g => g.name.toLowerCase().trim() === gruppoPlaceholderLower);
+      const matchingGroup =
+        groups.find(g => (g.memberIds ?? []).includes(pair.placeholder.id)) ||
+        groups.find(g => g.name.toLowerCase().trim() === gruppoPlaceholderLower);
       const realDocRef = doc(firestore, pair.realMember.docPath);
 
       // Aggiorna sempre il documento del membro reale (anche senza gruppo)
@@ -575,21 +577,31 @@ export default function UtentiRegistratiPage() {
       const batch2 = writeBatch(firestore);
       let hasBatch2Ops = false;
 
+      const realUpdates: Record<string, any> = {};
       if (matchingGroup) {
-        batch.update(realDocRef, {
-          groupId: matchingGroup.id,
-          groupName: matchingGroup.name,
-        });
+        realUpdates.groupId = matchingGroup.id;
+        realUpdates.groupName = matchingGroup.name;
         // arrayUnion nel batch principale
         batch.update(doc(firestore, 'gruppi', matchingGroup.id), {
           memberIds: arrayUnion(pair.realMember.id),
         });
-        // arrayRemove in batch separato (stesso doc → conflitto nel batch unico)
-        batch2.update(doc(firestore, 'gruppi', matchingGroup.id), {
-          memberIds: arrayRemove(pair.placeholder.id),
-        });
-        hasBatch2Ops = true;
       }
+      if ((pair.placeholder as any).tesseramento && !(pair.realMember as any).tesseramento) {
+        realUpdates.tesseramento = (pair.placeholder as any).tesseramento;
+      }
+      if (Object.keys(realUpdates).length > 0) {
+        batch.update(realDocRef, realUpdates);
+      }
+
+      // Rimuovi il placeholder da qualsiasi gruppo in cui era presente (in batch2 per evitare conflitti)
+      groups.forEach(g => {
+        if ((g.memberIds ?? []).includes(pair.placeholder.id)) {
+          batch2.update(doc(firestore, 'gruppi', g.id), {
+            memberIds: arrayRemove(pair.placeholder.id),
+          });
+          hasBatch2Ops = true;
+        }
+      });
 
       // --- 1. Migrazione Presenze (Attendances) ---
       // NOTA: richiede indice COLLECTION_GROUP su 'partecipanti' per campo 'membroId'

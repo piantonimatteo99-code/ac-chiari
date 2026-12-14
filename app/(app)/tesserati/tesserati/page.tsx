@@ -48,13 +48,13 @@ export default function TesseratiSubPage() {
 
   const allMembersQuery = useMemoFirebase(() => {
     if (!firestore || (!isAdmin && !isEducatore)) return null;
-    return query(collectionGroup(firestore, 'membri'), limit(1000));
+    return collectionGroup(firestore, 'membri');
   }, [firestore, isAdmin, isEducatore]);
   const { data: allMembersData, isLoading: isLoadingMembers } = useCollection<any>(allMembersQuery, { includeRef: true });
 
   const allUsersQuery = useMemoFirebase(() => {
     if (!firestore || (!isAdmin && !isEducatore)) return null;
-    return query(collection(firestore, 'users'), limit(1000));
+    return collection(firestore, 'users');
   }, [firestore, isAdmin, isEducatore]);
   const { data: allUsersData, isLoading: isLoadingUsers } = useCollection<UserData>(allUsersQuery, { includeRef: true });
 
@@ -75,39 +75,61 @@ export default function TesseratiSubPage() {
   const assignedMembers = useMemo(() => {
     if (!allUsersData || !allMembersData) return [];
 
-    const combinedList: UnifiedMember[] = [];
-    const processedIds = new Set<string>();
+    // Mappa: memberId -> Group ricavata dai memberIds dei gruppi
+    const memberGroupMap = new Map<string, Group>();
+    const groupByNameLower = new Map<string, Group>();
+    (groupsData ?? []).forEach(group => {
+      (group.memberIds ?? []).forEach(mid => memberGroupMap.set(mid, group));
+      if (group.name) groupByNameLower.set(group.name.toLowerCase().trim(), group);
+    });
+
+    const combinedMap = new Map<string, UnifiedMember>();
 
     allUsersData.forEach(user => {
       if (user.id) {
-        combinedList.push({ ...user });
-        processedIds.add(user.id);
+        const fallbackGroup = memberGroupMap.get(user.id);
+        combinedMap.set(user.id, {
+          ...user,
+          groupId: user.groupId || fallbackGroup?.id,
+          groupName: user.groupName || fallbackGroup?.name,
+        });
       }
     });
 
     allMembersData.forEach(member => {
-      if (member.id && !processedIds.has(member.id)) {
-        combinedList.push({ ...member });
-        processedIds.add(member.id);
+      if (!member.id) return;
+      const fallbackGroup = memberGroupMap.get(member.id);
+      const existing = combinedMap.get(member.id);
+      if (existing) {
+        // Merge: preserva i campi mancanti (es. groupId salvato solo su membri o solo su users)
+        combinedMap.set(member.id, {
+          ...existing,
+          groupId: existing.groupId || member.groupId || fallbackGroup?.id,
+          groupName: existing.groupName || member.groupName || fallbackGroup?.name,
+          dataNascita: existing.dataNascita || member.dataNascita,
+          tesseramento: existing.tesseramento ?? member.tesseramento,
+          archived: existing.archived ?? member.archived,
+        });
+      } else {
+        combinedMap.set(member.id, {
+          ...member,
+          groupId: member.groupId || fallbackGroup?.id,
+          groupName: member.groupName || fallbackGroup?.name,
+        });
       }
     });
 
     // Aggiungi i ghost (imported-members non ancora matchati)
-    // Il loro groupId va ricavato scorrendo i memberIds dei gruppi
     if (importedMembersData && groupsData) {
-      // Mappa: ghostId -> group
-      const ghostGroupMap = new Map<string, Group>();
-      groupsData.forEach(group => {
-        (group.memberIds ?? []).forEach(mid => ghostGroupMap.set(mid, group));
-      });
-
       importedMembersData.forEach(ghost => {
-        if (!ghost.id || processedIds.has(ghost.id)) return;
+        if (!ghost.id || combinedMap.has(ghost.id)) return;
         // Escludi già matchati
         if (ghost.matchedWith) return;
-        const group = ghostGroupMap.get(ghost.id);
+        const group =
+          memberGroupMap.get(ghost.id) ||
+          (ghost.gruppo ? groupByNameLower.get(String(ghost.gruppo).toLowerCase().trim()) : undefined);
         if (!group) return; // senza gruppo non compare in Tesserati
-        combinedList.push({
+        combinedMap.set(ghost.id, {
           id: ghost.id,
           nome: ghost.nome,
           cognome: ghost.cognome,
@@ -117,11 +139,10 @@ export default function TesseratiSubPage() {
           archived: false,
           tesseramento: ghost.tesseramento,
         });
-        processedIds.add(ghost.id);
       });
     }
 
-    return combinedList.filter(member => {
+    return Array.from(combinedMap.values()).filter(member => {
       const isAssigned = !!member.groupId;
       const isNotArchived = member.archived === false || member.archived === undefined;
       return isAssigned && isNotArchived;

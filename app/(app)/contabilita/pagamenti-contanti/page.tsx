@@ -23,6 +23,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import type { Tariffa } from '../../tesserati/tariffe/page';
 import { triggerNotification } from '@/lib/trigger-notification';
+import { parseCustomDate } from '@/lib/utils';
 
 
 export interface MovimentoContante {
@@ -52,7 +53,9 @@ interface EducatorCashSummary {
 
 const getTariffaForMember = (member: UnifiedMember, tariffe: Tariffa[]): Tariffa | undefined => {
     if (!member.dataNascita || !tariffe) return undefined;
-    const birthYear = new Date(member.dataNascita).getFullYear();
+    const parsedDate = parseCustomDate(member.dataNascita);
+    if (!parsedDate) return undefined;
+    const birthYear = parsedDate.getFullYear();
     if (isNaN(birthYear)) return undefined;
 
     for (const tariffa of tariffe.sort((a, b) => a.order - b.order)) {
@@ -86,6 +89,21 @@ export default function PagamentiContantiPage() {
     const [isProcessing, setIsProcessing] = useState<Record<string, boolean>>({});
 
     const [searchTerms, setSearchTerms] = useState<Record<string, string>>({});
+    const [inlineDobValues, setInlineDobValues] = useState<Record<string, string>>({});
+    const [savingDobId, setSavingDobId] = useState<string | null>(null);
+
+    const handleSaveGhostDob = async (ghostId: string) => {
+        const dob = (inlineDobValues[ghostId] || '').trim();
+        if (!firestore || !dob) return;
+        setSavingDobId(ghostId);
+        try {
+            await updateDoc(doc(firestore, 'imported-members', ghostId), { dataNascita: dob });
+        } catch (err) {
+            console.error('Errore salvataggio data di nascita ghost:', err);
+        } finally {
+            setSavingDobId(null);
+        }
+    };
 
 
     const cashRaccolteQuery = useMemoFirebase(() => {
@@ -150,14 +168,40 @@ export default function PagamentiContantiPage() {
     const { data: formCollectionRowsData } = useCollection<any>(formCollectionRowsQuery);
 
     const allMembers = useMemo(() => {
-        if (!membersData && !usersData) return [];
+        if (!membersData && !usersData && !importedMembersData) return [];
+        const memberGroupMap = new Map<string, Group>();
+        const groupByNameLower = new Map<string, Group>();
+        groupsData?.forEach(group => {
+            (group.memberIds ?? []).forEach((mid: string) => memberGroupMap.set(mid, group));
+            if (group.name) groupByNameLower.set(group.name.toLowerCase().trim(), group);
+        });
+
         const combinedList: UnifiedMember[] = [];
-        const processedIds = new Set<string>();
+        const idToIndex = new Map<string, number>();
 
         const addToList = (member: UnifiedMember) => {
-            if (member.id && !processedIds.has(member.id)) {
-                combinedList.push(member);
-                processedIds.add(member.id);
+            if (!member.id) return;
+            const fallbackGroup = !member.isPlaceholder ? memberGroupMap.get(member.id) : undefined;
+            const enrichedMember: UnifiedMember = fallbackGroup ? {
+                ...member,
+                groupId: member.groupId || fallbackGroup.id,
+                groupName: member.groupName || fallbackGroup.name,
+            } : member;
+
+            const existingIdx = idToIndex.get(member.id);
+            if (existingIdx !== undefined) {
+                const existing = combinedList[existingIdx];
+                combinedList[existingIdx] = {
+                    ...existing,
+                    groupId: existing.groupId || enrichedMember.groupId,
+                    groupName: existing.groupName || enrichedMember.groupName,
+                    dataNascita: existing.dataNascita || enrichedMember.dataNascita,
+                    tesseramento: existing.tesseramento ?? enrichedMember.tesseramento,
+                    familyId: existing.familyId || enrichedMember.familyId,
+                };
+            } else {
+                idToIndex.set(member.id, combinedList.length);
+                combinedList.push(enrichedMember);
             }
         };
 
@@ -187,13 +231,11 @@ export default function PagamentiContantiPage() {
         });
 
         // Ghost (imported-members)
-        const ghostGroupMap = new Map<string, Group>();
-        groupsData?.forEach(group => {
-            (group.memberIds ?? []).forEach((mid: string) => ghostGroupMap.set(mid, group));
-        });
         importedMembersData?.forEach((imported: any) => {
             if (imported.matchedWith) return;
-            const resolvedGroup = ghostGroupMap.get(imported.id);
+            const resolvedGroup =
+                memberGroupMap.get(imported.id) ||
+                (imported.gruppo ? groupByNameLower.get(String(imported.gruppo).toLowerCase().trim()) : undefined);
             const addressKey = [imported.via, imported.numeroCivico, imported.citta]
                 .map((s: string) => (s || '').toLowerCase().trim().replace(/\s+/g, ''))
                 .filter(Boolean).join('_');
@@ -588,9 +630,8 @@ export default function PagamentiContantiPage() {
                                                     if (a.familyId !== b.familyId) {
                                                         return (a.familyId || '').localeCompare(b.familyId || '');
                                                     }
-                                                    const dateA = a.dataNascita ? new Date(a.dataNascita).getTime() : 0;
-                                                    const dateB = b.dataNascita ? new Date(b.dataNascita).getTime() : 0;
-                                                    if (isNaN(dateA) || isNaN(dateB)) return 0;
+                                                    const dateA = parseCustomDate(a.dataNascita)?.getTime() ?? 0;
+                                                    const dateB = parseCustomDate(b.dataNascita)?.getTime() ?? 0;
                                                     return dateB - dateA;
                                                 });
                                                 const membersByFamilyForFee = allMembersSorted.reduce((acc, member) => {
@@ -697,6 +738,8 @@ export default function PagamentiContantiPage() {
                                                             {membersWithFeesFinal.map(member => {
                                                                 const isPaid = raccolta.tesseratiIds?.includes(member.id);
                                                                 const isProcessingTesseramento = isProcessing[`${raccolta.id}-tesseramento-${member.id}`];
+                                                                const hasValidTariffa = !!getTariffaForMember(member, tariffe || []);
+                                                                const isMissingDob = !member.dataNascita || !hasValidTariffa;
                                                                 return (
                                                                     <TableRow key={member.id}>
                                                                         <TableCell>{member.nome} {member.cognome}</TableCell>
@@ -705,6 +748,32 @@ export default function PagamentiContantiPage() {
                                                                             {isPaid ? (
                                                                                 <div className="flex items-center gap-2 text-green-600 font-medium">
                                                                                     <CheckCircle2 className="h-5 w-5" /> €{(typeof member.fee === 'number' ? member.fee : 0).toFixed(2)}
+                                                                                </div>
+                                                                            ) : isMissingDob ? (
+                                                                                <div className="flex flex-wrap items-center gap-2">
+                                                                                    <Checkbox checked={false} disabled={true} />
+                                                                                    <Badge variant="outline" className="border-amber-400 text-amber-700 bg-amber-50 dark:bg-amber-950/30">
+                                                                                        Data di nascita mancante
+                                                                                    </Badge>
+                                                                                    {member.isPlaceholder && (
+                                                                                        <div className="flex items-center gap-1.5">
+                                                                                            <Input
+                                                                                                type="date"
+                                                                                                value={inlineDobValues[member.id] ?? ''}
+                                                                                                onChange={(e) => setInlineDobValues(prev => ({ ...prev, [member.id]: e.target.value }))}
+                                                                                                className="h-7 w-36 text-xs"
+                                                                                            />
+                                                                                            <Button
+                                                                                                size="sm"
+                                                                                                variant="outline"
+                                                                                                className="h-7 text-xs px-2"
+                                                                                                disabled={!inlineDobValues[member.id] || savingDobId === member.id}
+                                                                                                onClick={() => handleSaveGhostDob(member.id)}
+                                                                                            >
+                                                                                                {savingDobId === member.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Salva'}
+                                                                                            </Button>
+                                                                                        </div>
+                                                                                    )}
                                                                                 </div>
                                                                             ) : (
                                                                                 <div className="flex items-center gap-2">
