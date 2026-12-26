@@ -74,7 +74,6 @@ export function FeedbackChat({
   const [isSending, setIsSending] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [isArchivingOrDeleting, setIsArchivingOrDeleting] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const isClosed = feedback.status === 'Risolto' || feedback.status === 'Rifiutato';
@@ -214,7 +213,6 @@ export function FeedbackChat({
       });
     } finally {
       setIsArchivingOrDeleting(false);
-      setConfirmDelete(false);
     }
   };
 
@@ -432,40 +430,21 @@ export function FeedbackChat({
 
         <div className="flex items-center gap-2">
           {viewerRole === 'user' && (
-            confirmDelete ? (
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-muted-foreground">Rimuovere dal tuo elenco?</span>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={handleDeleteForUser}
-                  disabled={isArchivingOrDeleting}
-                >
-                  {isArchivingOrDeleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Conferma'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setConfirmDelete(false)}
-                  disabled={isArchivingOrDeleting}
-                >
-                  Annulla
-                </Button>
-              </div>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="gap-1.5 text-destructive hover:text-destructive hover:bg-destructive/10"
-                onClick={() => setConfirmDelete(true)}
-              >
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="gap-1.5 text-destructive hover:text-destructive hover:bg-destructive/10"
+              onClick={handleDeleteForUser}
+              disabled={isArchivingOrDeleting}
+            >
+              {isArchivingOrDeleting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
                 <Trash2 className="h-3.5 w-3.5" />
-                Elimina
-              </Button>
-            )
+              )}
+              Elimina
+            </Button>
           )}
 
           {viewerRole === 'admin' && (

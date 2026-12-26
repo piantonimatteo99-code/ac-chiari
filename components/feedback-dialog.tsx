@@ -5,20 +5,24 @@ import { usePathname } from 'next/navigation';
 import { useUser } from '@/src/firebase';
 import {
   addFeedback,
+  deleteFeedbackByUser,
   Feedback,
   FeedbackType,
   subscribeUserFeedbacks,
 } from '@/lib/firebase/feedback';
 import { triggerNotification } from '@/lib/trigger-notification';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import {
   ArrowLeft,
+  Bug,
+  ChevronRight,
   ImagePlus,
   Lightbulb,
   Loader2,
   MessageSquare,
   Plus,
+  Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -53,6 +57,7 @@ export function FeedbackDialog() {
   const [view, setView] = useState<DialogView>('create');
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Form state
   const [type, setType] = useState<FeedbackType>('Miglioramento');
@@ -88,6 +93,41 @@ export function FeedbackDialog() {
     () => tickets.find((t) => t.id === selectedTicketId) ?? null,
     [tickets, selectedTicketId]
   );
+
+  const activeTickets = useMemo(
+    () =>
+      tickets
+        .filter((t) => t.status === 'Nuovo' || t.status === 'In corso')
+        .sort((a, b) => Number(!!b.unreadByUser) - Number(!!a.unreadByUser)),
+    [tickets]
+  );
+
+  const closedTickets = useMemo(
+    () => tickets.filter((t) => t.status === 'Risolto' || t.status === 'Rifiutato'),
+    [tickets]
+  );
+
+  const handleQuickDelete = async (e: React.MouseEvent, ticket: Feedback) => {
+    e.stopPropagation();
+    if (!ticket.id || deletingId) return;
+    setDeletingId(ticket.id);
+    try {
+      await deleteFeedbackByUser(ticket);
+      toast({
+        title: 'Segnalazione eliminata',
+        description: 'Rimossa dal tuo elenco.',
+      });
+    } catch (err) {
+      console.error(err);
+      toast({
+        title: 'Errore',
+        description: 'Impossibile eliminare la segnalazione.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   // Deep-link from notification (?ticketId=...)
   useEffect(() => {
@@ -263,80 +303,140 @@ export function FeedbackDialog() {
         <DialogContent className="sm:max-w-[520px] flex flex-col max-h-[90vh]">
           {view === 'list' && (
             <>
-              <DialogHeader>
-                <div className="flex items-center justify-between gap-2 pr-6">
-                  <div>
-                    <DialogTitle>Le tue segnalazioni</DialogTitle>
-                    <DialogDescription>
-                      Controlla lo stato delle tue segnalazioni o aprine una nuova.
+              <DialogHeader className="pb-2 border-b border-border">
+                <div className="flex items-center justify-between gap-3 pr-7">
+                  <div className="min-w-0">
+                    <DialogTitle className="text-lg">Le tue segnalazioni</DialogTitle>
+                    <DialogDescription className="text-xs mt-0.5">
+                      Clicca su una segnalazione per aprire la chat
                     </DialogDescription>
                   </div>
                   <Button
                     type="button"
                     size="sm"
-                    className="gap-1.5 shrink-0"
+                    className="gap-1.5 shrink-0 h-8 px-3"
                     onClick={() => setView('create')}
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-3.5 w-3.5" />
                     Nuova
                   </Button>
                 </div>
               </DialogHeader>
 
-              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 py-2 min-h-[180px] max-h-[60vh]">
-                {tickets.map((ticket) => {
-                  const createdDate =
-                    ticket.createdAt instanceof Date
-                      ? ticket.createdAt
-                      : ticket.createdAt?.toDate
-                      ? ticket.createdAt.toDate()
-                      : new Date();
-                  return (
-                    <button
-                      key={ticket.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTicketId(ticket.id!);
-                        setView('detail');
-                      }}
-                      className={cn(
-                        'w-full text-left rounded-lg border p-3 transition-colors hover:bg-muted/60 space-y-1.5',
-                        ticket.unreadByUser && 'border-primary/50 bg-primary/5'
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <Badge variant={ticket.type === 'Problema' ? 'destructive' : 'secondary'}>
-                            {ticket.type}
-                          </Badge>
-                          <Badge className={getFeedbackStatusBadgeClass(ticket.status)}>
-                            {ticket.status}
-                          </Badge>
-                          {ticket.unreadByUser && (
-                            <Badge variant="default" className="bg-primary text-primary-foreground text-[10px] px-1.5 py-0">
-                              Nuova risposta
-                            </Badge>
-                          )}
-                        </div>
-                        <span className="text-[11px] text-muted-foreground shrink-0">
-                          {format(createdDate, 'dd MMM yyyy', { locale: it })}
-                        </span>
+              <div className="flex-1 overflow-y-auto space-y-4 pr-1 py-2 min-h-[180px] max-h-[62vh]">
+                {[
+                  { label: 'Aperte', items: activeTickets },
+                  { label: 'Concluse', items: closedTickets },
+                ]
+                  .filter((group) => group.items.length > 0)
+                  .map((group) => (
+                    <div key={group.label} className="space-y-1.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-1">
+                        {group.label} ({group.items.length})
+                      </p>
+                      <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
+                        {group.items.map((ticket) => {
+                          const createdDate =
+                            ticket.createdAt instanceof Date
+                              ? ticket.createdAt
+                              : ticket.createdAt?.toDate
+                              ? ticket.createdAt.toDate()
+                              : new Date();
+                          const isClosed =
+                            ticket.status === 'Risolto' || ticket.status === 'Rifiutato';
+                          const isDeleting = deletingId === ticket.id;
+
+                          return (
+                            <div
+                              key={ticket.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => {
+                                setSelectedTicketId(ticket.id!);
+                                setView('detail');
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedTicketId(ticket.id!);
+                                  setView('detail');
+                                }
+                              }}
+                              className={cn(
+                                'group flex items-start gap-2.5 px-3 py-2.5 text-left transition-colors cursor-pointer hover:bg-accent/50',
+                                ticket.unreadByUser && 'bg-primary/5',
+                                isClosed && !ticket.unreadByUser && 'opacity-75 hover:opacity-100'
+                              )}
+                            >
+                              <div className="mt-0.5 shrink-0">
+                                {ticket.type === 'Problema' ? (
+                                  <Bug className="h-4 w-4 text-destructive" />
+                                ) : (
+                                  <Sparkles className="h-4 w-4 text-primary" />
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                  <span
+                                    className={cn(
+                                      'inline-flex items-center gap-1 font-medium px-1.5 py-0.5 rounded-md text-[10px]',
+                                      getFeedbackStatusBadgeClass(ticket.status)
+                                    )}
+                                  >
+                                    {ticket.status}
+                                  </span>
+                                  {ticket.unreadByUser && (
+                                    <span className="inline-flex items-center gap-1 font-semibold text-primary text-[11px]">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                                      Nuova risposta
+                                    </span>
+                                  )}
+                                  <span className="ml-auto shrink-0">
+                                    {format(createdDate, 'dd MMM', { locale: it })}
+                                  </span>
+                                </div>
+
+                                <p className="text-sm font-medium text-foreground line-clamp-1">
+                                  {ticket.description}
+                                </p>
+
+                                {ticket.lastMessageText && (
+                                  <p className="flex items-center gap-1 text-xs text-muted-foreground truncate">
+                                    <MessageSquare className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">
+                                      {ticket.lastMessageBy === 'admin' ? 'Admin: ' : 'Tu: '}
+                                      {ticket.lastMessageText}
+                                    </span>
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-0.5 shrink-0 self-center">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                  onClick={(e) => handleQuickDelete(e, ticket)}
+                                  disabled={isDeleting}
+                                  title="Elimina segnalazione"
+                                >
+                                  {isDeleting ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  )}
+                                  <span className="sr-only">Elimina segnalazione</span>
+                                </Button>
+                                <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-
-                      <p className="text-sm text-foreground line-clamp-2">{ticket.description}</p>
-
-                      {ticket.lastMessageText && (
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-1 border-t">
-                          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">
-                            {ticket.lastMessageBy === 'admin' ? 'Admin: ' : 'Tu: '}
-                            {ticket.lastMessageText}
-                          </span>
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+                    </div>
+                  ))}
               </div>
             </>
           )}
