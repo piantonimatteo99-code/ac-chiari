@@ -43,6 +43,9 @@ const TYPE_MAP: Record<NotificaEventType, 'pagamento' | 'evento' | 'iscrizione' 
   progetto_scadenza: 'generale',
   nuovo_utente: 'generale',
   nuovo_feedback: 'feedback',
+  risposta_feedback: 'feedback',
+  feedback_risposta_utente: 'feedback',
+  feedback_concluso: 'feedback',
   comunicazione_generale: 'generale',
 };
 

@@ -35,7 +35,7 @@ service cloud.firestore {
     // Ogni utente può solo leggere le proprie notifiche; la scrittura è riservata all'app (Admin SDK)
     match /notifiche/{notifId} {
       allow read: if isAuthenticated() &&
-        (resource.data.userId == request.auth.uid || resource.data.userId == '__admin__' && isAdmin());
+        (resource.data.userId == request.auth.uid || (resource.data.userId == '__admin__' && isAdmin()) || isAdmin());
       allow update: if isAuthenticated() && resource.data.userId == request.auth.uid;
       allow create, delete: if isAdmin();
     }
@@ -92,6 +92,20 @@ service cloud.firestore {
                        .hasOnly(['externalSubmissions', 'confermatiIds', 'gruppiId', 'formCustomAmounts'])
                     || isAuthenticated();
       allow delete: if isAuthenticated();
+    }
+
+    // ── Segnalazioni / Ticket e Chat ──────────────────────────────────────────
+    match /feedbacks/{feedbackId} {
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read, update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read, create: if isAuthenticated() && (
+          get(/databases/$(database)/documents/feedbacks/$(feedbackId)).data.userId == request.auth.uid
+          || isAdmin()
+        );
+      }
     }
 
     // ── Tutto il resto: richiede autenticazione ───────────────────────────────

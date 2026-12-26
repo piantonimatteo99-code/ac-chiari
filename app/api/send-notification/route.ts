@@ -74,9 +74,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
-    // Le modalità broadcast sono riservate agli admin
+    // Le modalità broadcast sono riservate agli admin, eccetto le notifiche di ticket/feedback agli admin
+    const ADMIN_NOTIFY_FEEDBACK_EVENTS = new Set([
+      'nuovo_feedback',
+      'feedback_risposta_utente',
+      'feedback_concluso',
+    ]);
+    const isAllowedUserToAdminFeedback =
+      userId === '__admin_broadcast__' &&
+      typeof eventType === 'string' &&
+      ADMIN_NOTIFY_FEEDBACK_EVENTS.has(eventType);
+
     if (
-      (userId === '__broadcast__' || userId === '__admin_broadcast__') &&
+      (userId === '__broadcast__' || (userId === '__admin_broadcast__' && !isAllowedUserToAdminFeedback)) &&
       !callerRoles.includes('admin')
     ) {
       return NextResponse.json({ error: 'Permessi insufficienti' }, { status: 403 });

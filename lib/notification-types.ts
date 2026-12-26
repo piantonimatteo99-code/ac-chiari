@@ -34,6 +34,9 @@ export type NotificaEventType =
   // Amministrazione
   | 'nuovo_utente'
   | 'nuovo_feedback'
+  | 'risposta_feedback'
+  | 'feedback_risposta_utente'
+  | 'feedback_concluso'
   | 'comunicazione_generale';
 
 export interface NotificaTypeDefinition {
@@ -261,6 +264,33 @@ export const NOTIFICA_TYPE_DEFINITIONS: NotificaTypeDefinition[] = [
     category: 'Amministrazione',
     icon: '💬',
     recipients: ['admin'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'risposta_feedback',
+    label: 'Risposta a una segnalazione',
+    description: 'Notifica all\'utente quando un amministratore risponde o aggiorna una sua segnalazione.',
+    category: 'Amministrazione',
+    icon: '💡',
+    recipients: ['tutti'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'feedback_risposta_utente',
+    label: 'Nuovo messaggio utente su segnalazione',
+    description: 'Notifica all\'amministratore quando un utente risponde nella chat di un ticket.',
+    category: 'Amministrazione',
+    icon: '💬',
+    recipients: ['admin'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'feedback_concluso',
+    label: 'Segnalazione conclusa',
+    description: 'Notifica quando una segnalazione viene conclusa dall\'utente o dall\'amministratore.',
+    category: 'Amministrazione',
+    icon: '✅',
+    recipients: ['admin', 'tutti'],
     defaultEnabled: true,
   },
   {
