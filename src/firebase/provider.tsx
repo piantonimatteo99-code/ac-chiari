@@ -1,11 +1,19 @@
 'use client';
 
-import React, { DependencyList, createContext, useContext, ReactNode, useMemo, useState, useEffect } from 'react';
+import React, { DependencyList, createContext, useContext, ReactNode, useMemo, useState, useEffect, useCallback } from 'react';
 import { FirebaseApp } from 'firebase/app';
-import { Firestore } from 'firebase/firestore';
+import { Firestore, doc, onSnapshot } from 'firebase/firestore';
 import { Auth, User, onAuthStateChanged } from 'firebase/auth';
 import { FirebaseStorage } from 'firebase/storage';
 import { Functions } from 'firebase/functions';
+
+const IMPERSONATION_STORAGE_KEY = 'ac_impersonated_user';
+
+export interface ImpersonatedUserInfo {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+}
 
 interface FirebaseProviderProps {
   children: ReactNode;
@@ -31,10 +39,17 @@ export interface FirebaseContextState {
   auth: Auth | null; // The Auth service instance
   storage: FirebaseStorage | null;
   functions: Functions | null;
-  // User authentication state
+  // User authentication state (effective user — impersonated if active, otherwise realUser)
   user: User | null;
   isUserLoading: boolean; // True during initial auth check
   userError: Error | null; // Error from auth listener
+  // Admin impersonation state
+  realUser: User | null;
+  isRealAdmin: boolean;
+  isImpersonating: boolean;
+  impersonatedUser: ImpersonatedUserInfo | null;
+  startImpersonation: (target: ImpersonatedUserInfo) => void;
+  stopImpersonation: () => void;
 }
 
 // Return type for useFirebase()
@@ -76,6 +91,18 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
     userError: null,
   });
 
+  const [isRealAdmin, setIsRealAdmin] = useState(false);
+  const [isRealRoleLoading, setIsRealRoleLoading] = useState(true);
+  const [impersonatedUser, setImpersonatedUser] = useState<ImpersonatedUserInfo | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const saved = sessionStorage.getItem(IMPERSONATION_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as ImpersonatedUserInfo) : null;
+    } catch {
+      return null;
+    }
+  });
+
   // Effect to subscribe to Firebase auth state changes
   useEffect(() => {
     if (!auth) { // If no Auth service instance, cannot determine user state
@@ -89,6 +116,14 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
       auth,
       (firebaseUser) => { // Auth state determined
         setUserAuthState({ user: firebaseUser, isUserLoading: false, userError: null });
+        if (!firebaseUser) {
+          setIsRealAdmin(false);
+          setIsRealRoleLoading(false);
+          setImpersonatedUser(null);
+          if (typeof window !== 'undefined') {
+            sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+          }
+        }
       },
       (error) => { // Auth listener error
         console.error("FirebaseProvider: onAuthStateChanged error:", error);
@@ -97,6 +132,86 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
     );
     return () => unsubscribe(); // Cleanup
   }, [auth]); // Depends on the auth instance
+
+  // Verify real user's admin role from Firestore
+  useEffect(() => {
+    const realUser = userAuthState.user;
+    if (!realUser || !firestore) {
+      setIsRealAdmin(false);
+      setIsRealRoleLoading(false);
+      return;
+    }
+
+    setIsRealRoleLoading(true);
+    const userRef = doc(firestore, 'users', realUser.uid);
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snap) => {
+        const data = snap.data();
+        const adminFlag = Array.isArray(data?.roles) && data.roles.includes('admin');
+        setIsRealAdmin(adminFlag);
+        setIsRealRoleLoading(false);
+        if (!adminFlag) {
+          setImpersonatedUser(null);
+          if (typeof window !== 'undefined') {
+            sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+          }
+        }
+      },
+      () => {
+        setIsRealAdmin(false);
+        setIsRealRoleLoading(false);
+      }
+    );
+    return () => unsubscribe();
+  }, [userAuthState.user, firestore]);
+
+  const stopImpersonation = useCallback(() => {
+    setImpersonatedUser(null);
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+    }
+  }, []);
+
+  const startImpersonation = useCallback(
+    (target: ImpersonatedUserInfo) => {
+      if (!isRealAdmin || !userAuthState.user) return;
+      if (target.uid === userAuthState.user.uid) {
+        stopImpersonation();
+        return;
+      }
+      setImpersonatedUser(target);
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(IMPERSONATION_STORAGE_KEY, JSON.stringify(target));
+      }
+    },
+    [isRealAdmin, userAuthState.user, stopImpersonation]
+  );
+
+  const isImpersonating = Boolean(
+    isRealAdmin && impersonatedUser && userAuthState.user && impersonatedUser.uid !== userAuthState.user.uid
+  );
+
+  const effectiveUser = useMemo((): User | null => {
+    const realUser = userAuthState.user;
+    if (!realUser) return null;
+    if (!isImpersonating || !impersonatedUser) return realUser;
+
+    return new Proxy(realUser, {
+      get(target, prop) {
+        if (prop === 'uid') return impersonatedUser.uid;
+        if (prop === 'email') return impersonatedUser.email ?? target.email;
+        if (prop === 'displayName') return impersonatedUser.displayName ?? target.displayName;
+        if (prop === 'emailVerified') return true;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }, [userAuthState.user, isImpersonating, impersonatedUser]);
+
+  // If we have a persisted impersonation target, wait for the real admin role check before rendering
+  const effectiveIsUserLoading =
+    userAuthState.isUserLoading || (Boolean(impersonatedUser) && Boolean(userAuthState.user) && isRealRoleLoading);
 
   // Memoize the context value
   const contextValue = useMemo((): FirebaseContextState => {
@@ -108,11 +223,32 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({
       auth: servicesAvailable ? auth : null,
       storage: servicesAvailable ? storage : null,
       functions: servicesAvailable ? functions : null,
-      user: userAuthState.user,
-      isUserLoading: userAuthState.isUserLoading,
+      user: effectiveUser,
+      isUserLoading: effectiveIsUserLoading,
       userError: userAuthState.userError,
+      realUser: userAuthState.user,
+      isRealAdmin,
+      isImpersonating,
+      impersonatedUser: isImpersonating ? impersonatedUser : null,
+      startImpersonation,
+      stopImpersonation,
     };
-  }, [firebaseApp, firestore, auth, storage, functions, userAuthState]);
+  }, [
+    firebaseApp,
+    firestore,
+    auth,
+    storage,
+    functions,
+    effectiveUser,
+    effectiveIsUserLoading,
+    userAuthState.userError,
+    userAuthState.user,
+    isRealAdmin,
+    isImpersonating,
+    impersonatedUser,
+    startImpersonation,
+    stopImpersonation,
+  ]);
 
   return (
     <FirebaseContext.Provider value={contextValue}>
@@ -199,4 +335,23 @@ export const useUser = (): UserHookResult => { // Renamed from useAuthUser
   }
   const { user, isUserLoading, userError } = context; 
   return { user, isUserLoading, userError };
+};
+
+/**
+ * Hook for admin user impersonation ("Visualizza come utente").
+ * Only active when the real authenticated user has the 'admin' role.
+ */
+export const useImpersonation = () => {
+  const context = useContext(FirebaseContext);
+  if (context === undefined) {
+    throw new Error('useImpersonation must be used within a FirebaseProvider.');
+  }
+  return {
+    isImpersonating: context.isImpersonating,
+    realUser: context.realUser,
+    isRealAdmin: context.isRealAdmin,
+    impersonatedUser: context.impersonatedUser,
+    startImpersonation: context.startImpersonation,
+    stopImpersonation: context.stopImpersonation,
+  };
 };

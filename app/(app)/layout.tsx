@@ -4,9 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Sidebar from '@/components/sidebar';
 import Header from '@/components/header';
-import { useUser } from '@/src/firebase';
+import { useUser, useAuth, useImpersonation } from '@/src/firebase';
 import { signOut } from 'firebase/auth';
-import { useAuth } from '@/src/firebase';
 import { Toaster } from '@/components/ui/toaster';
 import { PwaInstallDialog } from '@/components/pwa-install-dialog';
 import { ProfileOnboardingDialog, PostOnboardingDialog } from '@/components/profile-onboarding-dialog';
@@ -14,6 +13,8 @@ import { AiAssistant } from '@/components/ai-assistant';
 import { OnboardingTutorial, useOnboardingTutorial } from '@/components/onboarding-tutorial';
 import { PullToRefresh } from '@/components/pull-to-refresh';
 import { useUserData } from '@/src/hooks/use-user-data';
+import { ImpersonationBanner } from '@/components/impersonation-banner';
+import { Button } from '@/components/ui/button';
 
 export default function AppLayout({
   children,
@@ -21,6 +22,7 @@ export default function AppLayout({
   children: React.ReactNode;
 }) {
   const { user, isUserLoading } = useUser();
+  const { isImpersonating, stopImpersonation } = useImpersonation();
   const { userData, isLoading: isUserDataLoading } = useUserData();
   const router = useRouter();
   const auth = useAuth();
@@ -37,7 +39,7 @@ export default function AppLayout({
       return;
     }
 
-    if (!user.emailVerified) {
+    if (!user.emailVerified && !isImpersonating) {
       if (auth) {
         signOut(auth);
       }
@@ -48,30 +50,44 @@ export default function AppLayout({
     // Se l'utente è autenticato ma non è registrato in questo tenant,
     // redirigiamo senza fare signOut (il signOut avviene nella pagina di login
     // se necessario, non qui dove potremmo avere un falso negativo da Firestore).
-    if (!userData) {
+    // In modalità impersonificazione non redirigiamo al login: mostriamo un avviso con uscita.
+    if (!userData && !isImpersonating) {
       router.push('/login?error=not_registered_tenant');
     }
-  }, [user, isUserLoading, userData, isUserDataLoading, router, auth]);
+  }, [user, isUserLoading, userData, isUserDataLoading, isImpersonating, router, auth]);
 
-  if (isUserLoading || isUserDataLoading || !user || !user.emailVerified || !userData) {
+  if (isUserLoading || isUserDataLoading || !user || (!user.emailVerified && !isImpersonating) || (!userData && !isImpersonating)) {
     return <div className="flex items-center justify-center min-h-screen">Caricamento...</div>;
   }
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-muted/40">
       <Sidebar />
-      <PullToRefresh>
-        <div className="flex flex-col sm:gap-4 sm:py-4 sm:pl-64">
-          <Header />
-          <main className="flex-1 gap-4 p-4 sm:px-6 sm:py-0 md:gap-8">
-            {children}
-          </main>
-        </div>
-      </PullToRefresh>
+      <div className="flex flex-col sm:pl-64 min-h-screen">
+        <ImpersonationBanner />
+        <PullToRefresh>
+          <div className="flex flex-col sm:gap-4 sm:py-4">
+            <Header />
+            <main className="flex-1 gap-4 p-4 sm:px-6 sm:py-0 md:gap-8">
+              {!userData && isImpersonating ? (
+                <div className="rounded-xl border bg-card p-6 text-center space-y-3 max-w-md mx-auto mt-8">
+                  <p className="font-semibold">Profilo utente non trovato</p>
+                  <p className="text-sm text-muted-foreground">
+                    Questo utente non ha ancora un documento nella collezione <code>users</code> di Firestore.
+                  </p>
+                  <Button onClick={stopImpersonation}>Torna ad Admin</Button>
+                </div>
+              ) : (
+                children
+              )}
+            </main>
+          </div>
+        </PullToRefresh>
+      </div>
       <Toaster />
 
       {/* Tutorial interattivo — mostrato solo ai nuovi utenti, PRIMA di tutto */}
-      {showTutorial && (
+      {!isImpersonating && showTutorial && (
         <OnboardingTutorial
           onComplete={() => {
             markTutorialDone();
@@ -81,7 +97,7 @@ export default function AppLayout({
       )}
 
       {/* Dialog post-tutorial: aggiungi dati / installa app */}
-      {showPostDialog && (
+      {!isImpersonating && showPostDialog && (
         <PostOnboardingDialog
           forceShow
           onClose={() => setShowPostDialog(false)}
@@ -89,10 +105,10 @@ export default function AppLayout({
       )}
 
       {/* Dialog per utenti già registrati senza profilo completo (senza tutorial) */}
-      {!showTutorial && !showPostDialog && <ProfileOnboardingDialog />}
+      {!isImpersonating && !showTutorial && !showPostDialog && <ProfileOnboardingDialog />}
 
       {/* PWA install auto (per chi non ha visto il tutorial) */}
-      {!showTutorial && <PwaInstallDialog />}
+      {!isImpersonating && !showTutorial && <PwaInstallDialog />}
 
       {/* AI Assistant — floating chat bubble */}
       <AiAssistant />

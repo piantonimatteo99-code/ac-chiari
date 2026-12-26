@@ -1,7 +1,7 @@
 'use client';
 
 import { signOut } from 'firebase/auth';
-import { useAuth, useUser } from '@/src/firebase';
+import { useAuth, useUser, useImpersonation } from '@/src/firebase';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,7 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Button } from './ui/button';
-import { CircleUser, PanelLeft, LogOut, User } from 'lucide-react';
+import { CircleUser, PanelLeft, LogOut, User, Eye, X } from 'lucide-react';
 import { Sheet, SheetContent, SheetTrigger } from './ui/sheet';
 import SidebarLinks from './sidebar-links';
 import { useState } from 'react';
@@ -20,18 +20,22 @@ import { AcChiariLogo } from './ac-logo';
 import { FeedbackDialog } from './feedback-dialog';
 import { NotificationBell } from './notification-bell';
 import { UserProfileDialog } from './user-profile-dialog';
+import { ImpersonateUserDialog } from './impersonate-user-dialog';
 import { useTenant } from '@/src/hooks/useTenant';
 
 export default function Header() {
   const { tenantConfig } = useTenant();
   const auth = useAuth();
   const { user } = useUser();
+  const { isRealAdmin, isImpersonating, stopImpersonation } = useImpersonation();
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isImpersonateOpen, setIsImpersonateOpen] = useState(false);
 
   const handleLogout = async () => {
     if (!auth) return;
     try {
+      stopImpersonation();
       await signOut(auth);
       window.location.href = '/login';
     } catch (error) {
@@ -101,6 +105,21 @@ export default function Header() {
             <User className="h-4 w-4" />
             Profilo
           </DropdownMenuItem>
+          {isRealAdmin && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="gap-2" onSelect={() => setIsImpersonateOpen(true)}>
+                <Eye className="h-4 w-4 text-amber-600" />
+                Visualizza come utente
+              </DropdownMenuItem>
+              {isImpersonating && (
+                <DropdownMenuItem className="gap-2 text-amber-700 focus:text-amber-700" onSelect={stopImpersonation}>
+                  <X className="h-4 w-4" />
+                  Torna ad Admin
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={handleLogout} className="gap-2 text-destructive focus:text-destructive">
             <LogOut className="h-4 w-4" />
@@ -111,6 +130,9 @@ export default function Header() {
 
       {/* Profile dialog */}
       <UserProfileDialog isOpen={isProfileOpen} onOpenChange={setIsProfileOpen} />
+      {isRealAdmin && (
+        <ImpersonateUserDialog open={isImpersonateOpen} onOpenChange={setIsImpersonateOpen} />
+      )}
     </header>
   );
 }

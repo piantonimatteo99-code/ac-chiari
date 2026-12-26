@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { useFirebaseApp, useFirestore, useUser } from '@/src/firebase';
+import { useFirebaseApp, useFirestore, useUser, useImpersonation } from '@/src/firebase';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 
 /**
@@ -17,9 +17,10 @@ export function FcmInitializer() {
   const firebaseApp = useFirebaseApp();
   const firestore = useFirestore();
   const { user } = useUser();
+  const { isImpersonating } = useImpersonation();
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !firebaseApp || !user) return;
+    if (typeof window === 'undefined' || !firebaseApp || !user || isImpersonating) return;
 
     // Must have service worker support
     if (!('serviceWorker' in navigator)) return;
