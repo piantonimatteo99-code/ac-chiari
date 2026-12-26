@@ -79,6 +79,11 @@ export function FeedbackDialog() {
     [tickets]
   );
 
+  const openTicketsCount = useMemo(
+    () => tickets.filter((t) => t.status === 'Nuovo' || t.status === 'In corso').length,
+    [tickets]
+  );
+
   const selectedTicket = useMemo(
     () => tickets.find((t) => t.id === selectedTicketId) ?? null,
     [tickets, selectedTicketId]
@@ -238,15 +243,19 @@ export function FeedbackDialog() {
             title={
               unreadCount > 0
                 ? `${unreadCount} segnalazion${unreadCount === 1 ? 'e' : 'i'} con nuove risposte`
+                : openTicketsCount > 0
+                ? `${openTicketsCount} segnalazion${openTicketsCount === 1 ? 'e aperta' : 'i aperte'}`
                 : 'Segnala un problema o miglioramento'
             }
           >
             <Lightbulb className="h-5 w-5" />
-            {unreadCount > 0 && (
+            {unreadCount > 0 ? (
               <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground shadow">
                 {unreadCount}
               </span>
-            )}
+            ) : openTicketsCount > 0 ? (
+              <span className="absolute top-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-background" />
+            ) : null}
             <span className="sr-only">Segnala un problema o miglioramento</span>
           </Button>
         </DialogTrigger>

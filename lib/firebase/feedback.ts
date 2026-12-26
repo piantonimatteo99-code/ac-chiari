@@ -127,15 +127,19 @@ export const subscribeUserFeedbacks = (
 ): Unsubscribe => {
   const q = query(
     collection(db, COLLECTION_NAME),
-    where('userId', '==', userId),
-    orderBy('createdAt', 'desc')
+    where('userId', '==', userId)
   );
   return onSnapshot(
     q,
     (snapshot) => {
       const items = snapshot.docs
         .map((d) => normalizeFeedback(d.id, d.data()))
-        .filter((f) => !f.deletedByUser);
+        .filter((f) => !f.deletedByUser)
+        .sort((a, b) => {
+          const aTime = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+          const bTime = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+          return bTime - aTime;
+        });
       onChange(items);
     },
     (err) => {
